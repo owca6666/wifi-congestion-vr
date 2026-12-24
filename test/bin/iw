@@ -1,0 +1,6 @@
+#!/bin/bash
+case "$*" in
+*"scan dump") printf 'BSS aa:bb:cc:00:00:01(on wlan0) -- associated\n\tlast seen: 99.1s [boottime]\n\tfreq: 5180.0\n\tsignal: -48.00 dBm\n\tlast seen: 40 ms ago\n\tSSID: Home: Loft\n\tBSS Load:\n\t\t * station count: 7\n\t\t * channel utilisation: 102/255\n\tHT operation:\n\t\t * primary channel: 36\n\t\t * secondary channel offset: above\n\tVHT operation:\n\t\t * channel width: 1 (80 MHz)\n\t\t * center freq segment 1: 42\n\t\t * center freq segment 2: 50\n\tWMM: x\nBSS aa:bb:dd:00:00:02(on wlan0)\n\tfreq: 2437\n\tsignal: -67.00 dBm\n\tlast seen: 400 ms ago\n\tSSID: Neighbour\n\tHT operation:\n\t\t * secondary channel offset: below\nBSS aa:bb:ff:00:00:09(on wlan0)\n\tfreq: 2412\n\tsignal: -80.00 dBm\n\tlast seen: 900 ms ago\n\tSSID: iwonly\n';;
+*"survey dump") printf 'Survey data from wlan0\n\tfrequency:\t\t\t5180 MHz [in use]\n\tnoise:\t\t\t\t-95 dBm\n\tchannel active time:\t\t1000 ms\n\tchannel busy time:\t\t420 ms\nSurvey data from wlan0\n\tfrequency:\t\t\t2437 MHz\n\tnoise:\t\t\t\t-93 dBm\n';;
+*link) printf 'Connected to aa:bb:cc:00:00:01 (on wlan0)\n\tSSID: Home\n\tfreq: 5180.0\n\tsignal: -%s dBm\n' $((45 + RANDOM%5));;
+esac

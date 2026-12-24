@@ -1,0 +1,56 @@
+"""Drives the page with a simulated headset. Needs playwright.
+
+Run from the repo root: PATH=$PWD/test/bin:$PATH python3 test/test_page.py
+"""
+import os,subprocess,sys,time
+from playwright.sync_api import sync_playwright
+srv=subprocess.Popen([sys.executable,"src/server.py","--no-browser"]);time.sleep(1)
+MOCK="""
+(()=>{const I=()=>({x:0,y:0,z:0});
+const M=(x,y,z,yaw=0,pitch=0)=>{const c=Math.cos(yaw),s=Math.sin(yaw),e=Math.cos(pitch),g=Math.sin(pitch);
+ const m=new Float32Array([c,0,-s,0, s*g,e,c*g,0, s*e,-g,c*e,0, x,y,z,1]);
+ const r=[0,1,2].map(i=>[m[i*4],m[i*4+1],m[i*4+2]]);
+ const inv=new Float32Array([r[0][0],r[1][0],r[2][0],0,r[0][1],r[1][1],r[2][1],0,r[0][2],r[1][2],r[2][2],0,0,0,0,1]);
+ for(let i=0;i<3;i++)inv[12+i]=-(r[i][0]*x+r[i][1]*y+r[i][2]*z);return {matrix:m,inverse:{matrix:inv}}};
+window.H={x:.4,y:1.25,z:.3,yaw:.5,pitch:-.25};window.C={yaw:.5,pitch:0};window.sels=[];window.logs=[];
+class S extends EventTarget{constructor(k){super();this.k=k;this.environmentBlendMode=k=='immersive-ar'?'alpha-blend':'opaque';this.renderState={};this.inputSources=[{targetRayMode:'tracked-pointer',targetRaySpace:'ray'}];window.SS=this}
+ updateRenderState(o){Object.assign(this.renderState,o)}
+ async requestReferenceSpace(){return new EventTarget()}
+ requestAnimationFrame(f){if(!this.dead)requestAnimationFrame(t=>{if(!this.dead)f(t,this.fr())})}
+ fr(){const t=Math.tan(.87),P=new Float32Array([1/t,0,0,0,0,1/t,0,0,0,0,-1,-1,0,0,-.1,0]);
+  return {getViewerPose:()=>({transform:M(H.x,H.y,H.z,H.yaw,H.pitch),views:[-.032,.032].map((d,i)=>({i,projectionMatrix:P,transform:M(H.x+d*Math.cos(H.yaw),H.y,H.z-d*Math.sin(H.yaw),H.yaw,H.pitch)}))}),
+   getPose:()=>({transform:M(H.x+.1,H.y-.2,H.z,C.yaw,C.pitch)})}}
+ click(){const e=new Event('select');e.frame=this.fr();e.inputSource=this.inputSources[0];this.dispatchEvent(e)}
+ end(){this.dead=true;this.dispatchEvent(new Event('end'))}}
+window.XRWebGLLayer=class{constructor(){this.framebuffer=null}getViewport(v){const c=document.getElementById('gl');return {x:v.i*c.width/2,y:0,width:c.width/2,height:c.height}}};
+const x=new EventTarget();x.isSessionSupported=async()=>true;x.requestSession=async k=>new S(k);
+Object.defineProperty(navigator,'xr',{value:x});WebGL2RenderingContext.prototype.makeXRCompatible=async()=>{}})()
+"""
+try:
+ with sync_playwright() as p:
+  b=p.chromium.launch(args=["--use-gl=angle","--use-angle=swiftshader","--enable-unsafe-swiftshader"])
+  def pg(w,h,mock=False):
+    c=b.new_page(viewport={"width":w,"height":h});c.on("pageerror",lambda e:print("ERR",e));c.on("console",lambda m:print("CON",m.text) if m.type in("error","warning") else 0)
+    if mock:c.add_init_script(MOCK)
+    return c
+  a=pg(1400,850);a.goto("file://"+os.path.abspath("src/index.html"));a.wait_for_timeout(1500);a.screenshot(path="test/demo.png")
+  a.evaluate("yaw=-1.75;pitch=-.02");a.wait_for_timeout(600);a.screenshot(path="test/demo24.png")
+  a.evaluate("yaw=0;pitch=-.45;act('mode')");a.wait_for_timeout(600);a.screenshot(path="test/map.png")
+  l=pg(1400,850);l.goto("http://localhost:47813/");l.wait_for_timeout(5000);print("live",l.evaluate("[S.aps.length,link&&link.bssid,S.error,mine().ssid,advise(BANDS[0]).text]"));l.screenshot(path="test/live.png")
+  v=pg(1800,900,True);v.goto("http://localhost:47813/");v.wait_for_timeout(3000);v.click("#vr");v.wait_for_timeout(1200);v.screenshot(path="test/xr.png")
+  # aim the controller at each button and press it
+  print("btns",v.evaluate("buttons.map(b=>b.id)"))
+  aim="""id=>{const b=buttons.find(b=>b.id===id),k=deskPlane(),q=add(add(k.c,k.r,((b.x+b.w/2)/DW-.5)*dw),k.u,(.5-(b.y+b.h/2)/DH)*dh),w=xf(place(desk),q,1),d=norm(sub(w,[H.x+.1,H.y-.2,H.z]));C.yaw=Math.atan2(-d[0],-d[2]);C.pitch=Math.asin(d[1]);SS.click()}"""
+  v.evaluate(aim,"pause");v.wait_for_timeout(500);print("paused",v.evaluate("S.paused"))
+  v.evaluate(aim,"mode");v.wait_for_timeout(300);print("mode",v.evaluate("mode"))
+  for i in range(6):
+    v.evaluate("H.x+=.5;H.z-=.3");v.wait_for_timeout(1100)
+  print("tiles",v.evaluate("tiles.size"));v.evaluate("H.pitch=-.6");v.wait_for_timeout(300);v.screenshot(path="test/xrmap.png")
+  v.evaluate(aim,"exit");v.wait_for_timeout(300);print("xr after exit",v.evaluate("xr"))
+  b.close()
+ import urllib.request as u
+ def st(h):
+  try:return u.urlopen(u.Request("http://127.0.0.1:47813/api/state",headers=h)).status
+  except Exception as e:return e.code
+ print("guard",st({}),st({"Host":"evil.com"}),st({"Origin":"http://evil.com"}))
+finally: srv.terminate()

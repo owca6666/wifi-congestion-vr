@@ -1,0 +1,7 @@
+#!/bin/bash
+echo "flatpak $*" >> /tmp/fp.log
+case "$1" in
+info) [ -f /tmp/fpv ] && printf '\nChromium - browser\n\n          ID: org.chromium.Chromium\n     Version: %s.0.8127.36\n' "$(cat /tmp/fpv)" || exit 1;;
+install|update) echo 158 > /tmp/fpv;;
+run) sleep 4;;
+esac

@@ -1,0 +1,8 @@
+#!/bin/bash
+a="$*"
+[[ $a == *"DEVICE,TYPE,STATE"* ]] && { printf 'wlanap:wifi:connected\nwlan0:wifi:connected\nlo:loopback:unmanaged\n'; exit; }
+[ -n "$NM_OLD" ] && [[ $a == *BANDWIDTH* ]] && { echo "Error: invalid field 'BANDWIDTH'" >&2; exit 2; }
+r(){ if [ -n "$NM_OLD" ]; then echo "${1%:*}"; else echo "$1"; fi; }
+r '*:Home\: Loft:AA\:BB\:CC\:00\:00\:01:5180 MHz:80:WPA2:80 MHz'
+r ' :Neighbour:AA\:BB\:DD\:00\:00\:02:2437 MHz:55:WPA2:20 MHz'
+r ' ::AA\:BB\:EE\:00\:00\:03:6135 MHz:30:WPA3:160 MHz'
