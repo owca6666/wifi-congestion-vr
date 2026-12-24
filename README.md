@@ -60,3 +60,7 @@ The scanner listens on `localhost` only. Network names and readings stay on the 
 | `test/` | Simulated `nmcli`, `iw` and `flatpak`, and a page test with a simulated headset |
 
 Open `src/index.html` directly in a browser for a preview with example data.
+
+## Licence
+
+[MIT](LICENSE)
