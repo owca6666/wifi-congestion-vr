@@ -6,7 +6,7 @@ Listens on this device only. Nothing is stored or sent anywhere.
 import argparse, json, os, re, shutil, socket, statistics, subprocess, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.3"
+VERSION = "1.3.1"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 CHROMIUM = "org.chromium.Chromium"
@@ -457,6 +457,7 @@ def main():
     ap.add_argument("--no-browser", action="store_true", help="only run the scanner")
     ap.add_argument("--port", type=int, default=PORT)
     ap.add_argument("--check", action="store_true", help="scan once, print what was found, and exit")
+    ap.add_argument("--version", action="version", version=VERSION)
     args = ap.parse_args()
     scanner = Scanner()
     if args.check:

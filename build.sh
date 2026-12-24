@@ -57,6 +57,7 @@ if [ "${V:-0}" -lt 157 ]; then
   say "Warning: Chromium is version ${V:-unknown}. VR needs 157 or newer, so update it in Discover."
 fi
 
+OLD=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$DIR/server.py" 2>/dev/null)
 mkdir -p "$DIR" "$(dirname "$DESKTOP")" || fail "can't write to $DIR."
 H
 for f in server.py index.html; do printf "cat > \"\$DIR/$f\" <<'__WCV_END__' || fail \"can't write to \$DIR.\"\n" >> $O; cat src/$f >> $O; echo __WCV_END__ >> $O; done
@@ -92,6 +93,8 @@ ADDED=""
 if command -v steamos-add-to-steam >/dev/null && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
   steamos-add-to-steam "$DESKTOP" >/dev/null 2>&1 && ADDED=1
 fi
+NEW=$(python3 "$DIR/server.py" --version)
+if [ -n "$OLD" ] && [ "$OLD" != "$NEW" ]; then say "Updated from version $OLD to $NEW. If the app was open, close it first."; else say "Version $NEW."; fi
 say "Installed. Open \"Wi-Fi Congestion VR\" from the desktop's application menu, then press Enter VR."
 if [ -n "$ADDED" ]; then
   echo "It should also appear in your Steam library, under Non-Steam."

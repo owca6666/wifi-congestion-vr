@@ -52,6 +52,7 @@ if [ "${V:-0}" -lt 157 ]; then
   say "Warning: Chromium is version ${V:-unknown}. VR needs 157 or newer, so update it in Discover."
 fi
 
+OLD=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$DIR/server.py" 2>/dev/null)
 mkdir -p "$DIR" "$(dirname "$DESKTOP")" || fail "can't write to $DIR."
 cat > "$DIR/server.py" <<'__WCV_END__' || fail "can't write to $DIR."
 #!/usr/bin/env python3
@@ -62,7 +63,7 @@ Listens on this device only. Nothing is stored or sent anywhere.
 import argparse, json, os, re, shutil, socket, statistics, subprocess, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.3"
+VERSION = "1.3.1"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 CHROMIUM = "org.chromium.Chromium"
@@ -513,6 +514,7 @@ def main():
     ap.add_argument("--no-browser", action="store_true", help="only run the scanner")
     ap.add_argument("--port", type=int, default=PORT)
     ap.add_argument("--check", action="store_true", help="scan once, print what was found, and exit")
+    ap.add_argument("--version", action="version", version=VERSION)
     args = ap.parse_args()
     scanner = Scanner()
     if args.check:
@@ -716,6 +718,7 @@ async function pollState(){
   if(!demo)try{
     S=await call("api/state");misses=0;
     if(S.age!=null||S.error)loaded=true;
+    if(S.version)document.title="Wi-Fi Congestion VR "+S.version;
     const key=JSON.stringify([S.aps,S.error,S.paused,S.scanning]);
     if(key!==stateKey){stateKey=key;rebuild()}
   }catch(e){
@@ -1000,7 +1003,8 @@ function buildDesk(){
   for(const k of buttons){dx.fillStyle=hotBtn===k.id?"#5ef0c0":"#2c435e";dx.beginPath();dx.roundRect(k.x,k.y,k.w,k.h,16);dx.fill();
     dx.textAlign="center";text(k.t,k.x+k.w/2,k.y+60,36,hotBtn===k.id?"#06231a":"#ffffff",600,k.w-16);dx.textAlign="left"}
   const st=notice||(demo?"Example data, not your Wi-Fi":S.error&&S.aps.length?S.error:mode==="map"?"Wi-Fi scans wait while the room map is open":S.paused?"Scans paused. Signal strength stays live.":S.age==null?"":"Scans every 30 seconds");
-  text(st,48,784,30,demo||S.error?"#f2b233":dim,400,1100);
+  text(st,48,784,30,demo||S.error?"#f2b233":dim,400,840);
+  if(S.version){dx.textAlign="right";text("Version "+S.version,DW-48,784,30,dim);dx.textAlign="left"}
   deskTex=texture(dc,deskTex);
 }
 /* desk plane in its own frame: a sloped board in front of you, below eye level */
@@ -1170,6 +1174,8 @@ ADDED=""
 if command -v steamos-add-to-steam >/dev/null && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
   steamos-add-to-steam "$DESKTOP" >/dev/null 2>&1 && ADDED=1
 fi
+NEW=$(python3 "$DIR/server.py" --version)
+if [ -n "$OLD" ] && [ "$OLD" != "$NEW" ]; then say "Updated from version $OLD to $NEW. If the app was open, close it first."; else say "Version $NEW."; fi
 say "Installed. Open \"Wi-Fi Congestion VR\" from the desktop's application menu, then press Enter VR."
 if [ -n "$ADDED" ]; then
   echo "It should also appear in your Steam library, under Non-Steam."

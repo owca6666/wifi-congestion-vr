@@ -16,7 +16,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/owca6666/wifi-congestion-vr/
 
 Then open **Wi-Fi Congestion VR** from the application menu and press **Enter VR**.
 
-The installer adds or updates Chromium (157 or newer) from Flathub if needed, installs the app into your home folder, and tries to add it to your Steam library. It doesn't use sudo. Run the same command again to update.
+The installer adds or updates Chromium (157 or newer) from Flathub if needed, installs the app into your home folder, and tries to add it to your Steam library. It doesn't use sudo. Run the same command again to update. The version you are running is shown at the bottom right of the control desk.
 
 To remove the app:
 

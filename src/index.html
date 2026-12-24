@@ -147,6 +147,7 @@ async function pollState(){
   if(!demo)try{
     S=await call("api/state");misses=0;
     if(S.age!=null||S.error)loaded=true;
+    if(S.version)document.title="Wi-Fi Congestion VR "+S.version;
     const key=JSON.stringify([S.aps,S.error,S.paused,S.scanning]);
     if(key!==stateKey){stateKey=key;rebuild()}
   }catch(e){
@@ -431,7 +432,8 @@ function buildDesk(){
   for(const k of buttons){dx.fillStyle=hotBtn===k.id?"#5ef0c0":"#2c435e";dx.beginPath();dx.roundRect(k.x,k.y,k.w,k.h,16);dx.fill();
     dx.textAlign="center";text(k.t,k.x+k.w/2,k.y+60,36,hotBtn===k.id?"#06231a":"#ffffff",600,k.w-16);dx.textAlign="left"}
   const st=notice||(demo?"Example data, not your Wi-Fi":S.error&&S.aps.length?S.error:mode==="map"?"Wi-Fi scans wait while the room map is open":S.paused?"Scans paused. Signal strength stays live.":S.age==null?"":"Scans every 30 seconds");
-  text(st,48,784,30,demo||S.error?"#f2b233":dim,400,1100);
+  text(st,48,784,30,demo||S.error?"#f2b233":dim,400,840);
+  if(S.version){dx.textAlign="right";text("Version "+S.version,DW-48,784,30,dim);dx.textAlign="left"}
   deskTex=texture(dc,deskTex);
 }
 /* desk plane in its own frame: a sloped board in front of you, below eye level */
