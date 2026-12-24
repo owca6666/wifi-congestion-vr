@@ -6,7 +6,7 @@ Listens on this device only. Nothing is stored or sent anywhere.
 import argparse, json, os, re, shutil, socket, statistics, subprocess, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.2"
+VERSION = "1.3"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 CHROMIUM = "org.chromium.Chromium"

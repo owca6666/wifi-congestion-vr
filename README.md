@@ -29,6 +29,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/owca6666/wifi-congestion-vr/
 - **Networks:** each network is a hump on a ring around you. Width is the channels it uses, height is signal strength. Your own network is green. The strip underneath runs from blue (quiet) to red (crowded).
 - **Control desk:** your network's details, plus a quieter channel for each band if there is one. Point at a hump to see that network instead.
 - **PC link:** a white frame marks the channels the headset uses to talk to its PC adapter, and the desk says whether another network shares them.
+- **PC channel:** compares the 6 GHz channels the PC adapter could use and shows where to change it. The change is made in the Frame's own settings (Settings > Remote Play > Wireless Streaming Adapter), because SteamOS has no documented way for an app to do it.
 - **Room map:** walk around, and floor tiles colour in with your own Wi-Fi signal or lag at each spot. Both are recorded in one walk, and **Show lag** or **Show signal** switches the view. Stand still for two seconds per spot for a good lag reading. **Enter VR and see my room** shows this over your real room, if the browser supports it.
 - **Room brightness:** when you can see your room, the **Room** button switches between dimmed, clear and hidden. The room map always shows the room undimmed, so you can see where you walk.
 

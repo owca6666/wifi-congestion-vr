@@ -58,7 +58,7 @@ const pct=v=>Math.round(v*100)+"%";
 
 /* ---------- data ---------- */
 let S={aps:[],survey:{},error:null,paused:false,scanning:false,age:null},link=null,demo=false,loaded=false;
-let mode="spectrum",metric="signal",lag=null,hover=null,tiles=new Map(),dirty=true,notice="";
+let mode="spectrum",metric="signal",guide=false,lag=null,hover=null,tiles=new Map(),dirty=true,notice="";
 function demoState(){
   const A=(ssid,freq,width,centre,dbm,util,stations,inuse)=>({ssid,bssid:"02:00:"+((freq*7+dbm*-13)%89+10)+":"+(ssid.length+10)+":"+(-dbm)+":0"+(inuse?1:2),
     freq,width,centre,dbm,util,stations,inuse:!!inuse,channel:Math.round((freq-(freq<2500?2407:freq<5950?5000:5950))/5)});
@@ -116,6 +116,19 @@ function pcLink(){
   return {p,b,lo,hi,hits,l:n?t/n:0,text:p.connected===0?"On, but no PC is connected":own?"Your own router overlaps it":!top?"Nobody else heard on it":
     "Shared with "+(top.ssid?top.ssid.slice(0,14)+(top.ssid.length>14?"…":""):"hidden network")+(hits.length>1?" +"+(hits.length-1):"")};
 }
+/* Channels the PC link could use instead, at its current width. Everything nearby counts, your own router too. */
+function pcOptions(){
+  const p=S.pc;if(!p||!p.freq||p.freq<5925)return null;
+  const w=p.width>=160?160:80,step=w/5,b=BANDS[2],list=[];
+  // Above channel 93 is closed to Wi-Fi in some countries, so list it only if someone nearby uses it.
+  const top=Math.max(p.centre+p.width/2,...S.aps.filter(a=>a.freq>6425).map(a=>a.centre+a.width/2),6425);
+  for(let ch=5,lo=5945;lo+w<=Math.min(top+1,7125);ch+=step,lo+=w){
+    let t=0,n=0;for(let f=lo+10;f<lo+w;f+=20){t+=load(b,f,false);n++}
+    list.push({ch,l:t/n,now:p.freq>=lo&&p.freq<lo+w});
+  }
+  const cur=list.find(x=>x.now),best=list.reduce((x,y)=>y.l<x.l-1e-6?y:x),move=!!cur&&cur.l-best.l>=.1;
+  return {w,cur,best:move||!cur?best:cur,move,list:list.length>6?[...list].sort((x,y)=>y.now-x.now||x.l-y.l).slice(0,6):list};
+}
 const airtime=a=>{ // measured, if the router or the radio reports it
   if(a.util!=null)return {v:a.util,by:"reported by the router"};
   const s=S.survey[String(Math.round(a.freq))];
@@ -162,6 +175,8 @@ async function act(id){
   notice="";
   if(id==="mode")mode=mode==="map"?"spectrum":"map";
   if(id==="clear")tiles.clear();
+  if(id==="mode")guide=false;
+  if(id==="guide")guide=!guide;
   if(id==="metric")metric=metric==="lag"?"signal":"lag";
   if(id==="room")dimStep=(dimStep+1)%3;
   if(id==="centre")wantCentre=true;
@@ -373,6 +388,19 @@ function buildDesk(){
     (L?[3,8,16,32,60]:[-40,-51,-62,-73,-84]).forEach((v,i)=>{dx.fillStyle=css(L?lagColor(v):sigColor(v));dx.fillRect(760+i*78,150,74,60);text(L&&i===4?"60+":String(v),776+i*78,250,28,dim)});
     text(L?"Fast":"Strong",762,134,30);dx.textAlign="right";text(L?"Slow":"Weak",1148,134,30);dx.textAlign="left";
     text(L?"milliseconds":"dBm",762,290,28,dim);
+  }else if(guide){
+    const o=pcOptions();
+    text("PC adapter channel",48,84,44,"#ffffff",600);
+    if(!o)wrap(!S.pc||!S.pc.freq?"The PC link is off. Start streaming from your PC, then press Scan now to compare channels."
+      :"The PC link is not on 6 GHz right now. Put the headset's home Wi-Fi on 5 GHz, so the adapter can use 6 GHz.",48,150,34,1090,dim);
+    else{
+      text(o.move?"Channel "+o.best.ch+" looks quieter than "+S.pc.channel:"Channel "+S.pc.channel+" is already a good choice",48,136,34,o.move?"#5ef0c0":dim,600,1100);
+      o.list.forEach((x,i)=>{const y=204+i*52;
+        text(String(x.ch),48,y,34,"#ffffff",600);dx.fillStyle="#22364e";dx.fillRect(120,y-25,220,28);dx.fillStyle=css(ramp(x.l));dx.fillRect(120,y-25,Math.max(8,220*x.l),28);
+        text(verdict(x.l)+(x.now?", now":o.move&&x===o.best?", best":""),358,y,30,x.now||(o.move&&x===o.best)?"#ffffff":dim,x.now||(o.move&&x===o.best)?600:400,215)});
+      if(o.move)["1. Steam Settings > Remote Play","2. Wireless Streaming Adapter","3. Advanced: set Channel to "+o.best.ch,"4. Restart the Steam Frame","5. Come back here to check it"].forEach((t,i)=>text(t,610,204+i*52,31,"#eaf1f7",400,550));
+      else wrap("You don't need to change anything. If streaming still stutters, check that the adapter has a clear view of the headset.",610,204,32,530,dim);
+    }
   }else{
     if(a){
       text(a.ssid||"Hidden network",48,82,44,a===me?"#5ef0c0":"#ffffff",600,500);
@@ -393,6 +421,7 @@ function buildDesk(){
   // buttons
   const L=[["mode",mode==="map"?"Networks":"Room map"]];
   if(mode==="map")L.push(["metric",metric==="lag"?"Show signal":"Show lag"],["clear","Clear map"]);else if(!demo)L.push(["scan",S.scanning?"Scanning…":"Scan now"]);
+  if(mode!=="map"&&S.pc)L.push(["guide",guide?"Back":"PC channel"]);
   if(!demo&&mode!=="map")L.push(["pause",S.paused?"Resume scans":"Pause scans"]);
   if(xr&&see&&mode!=="map")L.push(["room",["Room: dimmed","Room: clear","Room: hidden"][dimStep]]);
   if(xr)L.push(["centre","Recentre"],["exit","Exit VR"]);

@@ -39,6 +39,9 @@ try:
   a.evaluate("act('metric')");a.wait_for_timeout(500);a.screenshot(path="test/lag.png")
   a.evaluate("act('mode');yaw=1.45;pitch=-.05");a.wait_for_timeout(600);a.screenshot(path="test/six.png")
   a.evaluate("yaw=0;pitch=-.45");a.wait_for_timeout(600);a.screenshot(path="test/desk.png")
+  a.evaluate("act('guide')");a.wait_for_timeout(400);a.screenshot(path="test/guide.png");print("guide",a.evaluate("JSON.stringify(pcOptions())"))
+  a.evaluate("S.pc.freq=5975;S.pc.centre=5985;S.pc.width=80;S.pc.channel=5;rebuild()");a.wait_for_timeout(400);a.screenshot(path="test/guide80.png");print("80",a.evaluate("[pcOptions().list.map(x=>x.ch),pcOptions().best.ch,pcOptions().move]"))
+  for js in ("S.pc.freq=null","S.pc.freq=5180","S.pc=null"):a.evaluate(js+";rebuild()");a.wait_for_timeout(200);print(js,a.evaluate("[pcOptions(),buttons.map(b=>b.id)]"))
   l=pg(1400,850);l.goto("http://localhost:47813/");l.wait_for_timeout(5000);print("live",l.evaluate("[S.aps.length,link&&link.bssid,S.error,mine().ssid,advise(BANDS[0]).text]"));l.screenshot(path="test/live.png")
   v=pg(1800,900,True);v.goto("http://localhost:47813/");v.wait_for_timeout(3000);v.click("#vr");v.wait_for_timeout(1200);v.screenshot(path="test/xr.png")
   # aim the controller at each button and press it
@@ -55,6 +58,7 @@ try:
   r.evaluate("(()=>{const o=gl.clearColor.bind(gl);window.dimSeen=[];gl.clearColor=(x,y,z,a)=>{if(see){dimSeen.push(a);const k=.75*(1-a);o(x+k,y+k,z+k,1)}else o(x,y,z,a)}})()")
   r.click("#ar");r.wait_for_timeout(1200);r.evaluate("H.yaw=.15;H.pitch=-.12");r.wait_for_timeout(400);r.screenshot(path="test/ar.png")
   print("ar btns",r.evaluate("buttons.map(b=>b.t)"))
+  r.evaluate(aim,"guide");r.wait_for_timeout(400);print("guide open",r.evaluate("guide"));r.evaluate(aim,"guide");r.wait_for_timeout(300)
   for i in range(3):r.evaluate(aim,"room");r.wait_for_timeout(300);print("dim",r.evaluate("dimSeen.at(-1)"))
   r.evaluate(aim,"mode");r.wait_for_timeout(300);print("map dim",r.evaluate("dimSeen.at(-1)"))
   b.close()
