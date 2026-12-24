@@ -62,7 +62,7 @@ Listens on this device only. Nothing is stored or sent anywhere.
 import argparse, json, os, re, shutil, subprocess, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.0"
+VERSION = "1.1"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 CHROMIUM = "org.chromium.Chromium"
@@ -500,7 +500,9 @@ const bearing=(b,f)=>(b.a0+(f-b.lo)/(b.hi-b.lo)*(b.a1-b.a0))*RAD;
 const clamp=(x,a,b)=>Math.min(b,Math.max(a,x));
 const quality=d=>clamp((d+92)/57,0,1);
 const hex=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)/255);
-const YOU=hex("#5ef0c0"),OTHER=hex("#8fb4d9"),WHITE=[1,1,1];
+const YOU=hex("#5ef0c0"),WHITE=[1,1,1],PANEL=hex("#0e1826");
+const NETS=["#6aa9e9","#b09af0","#e79ac4","#9fb3c8"].map(hex),mix=(a,b,k)=>a.map((v,i)=>v*(1-k)+b[i]*k);
+let netColor=new Map();
 function ramp(t){ // quiet -> crowded: dark blue, amber, red
   const s=[[0,hex("#24517d")],[.35,hex("#4d8fc4")],[.62,hex("#f2b233")],[1,hex("#ec4b4f")]];
   t=clamp(t,0,1);
@@ -599,6 +601,7 @@ async function act(id){
   notice="";
   if(id==="mode")mode=mode==="map"?"spectrum":"map";
   if(id==="clear")tiles.clear();
+  if(id==="room")dimStep=(dimStep+1)%3;
   if(id==="centre")wantCentre=true;
   if(id==="exit"&&xr)xr.end();
   if(id==="demo")useDemo();
@@ -677,34 +680,56 @@ function profile(a,f){const h=a.width/2,s=Math.min(a.width*.14,6),d=Math.abs(f-a
 function tangent(a){return [Math.cos(a),0,Math.sin(a)]}
 function buildRing(){
   const y0=baseY(),me=mine(),aps=[...S.aps].sort((a,b)=>b.dbm-a.dbm),taken=[];
+  // colours go by network name, so one router keeps its colour on every band
+  netColor=new Map();let nc=0;for(const a of aps){const k=a.ssid||a.bssid;if(!netColor.has(k))netColor.set(k,sameRouter(a,me)?YOU:NETS[nc++%NETS.length])}
+  const wall=(p,q,lo,hi,c,r=R+.03)=>ringMesh.quad(pol(r,p,lo),pol(r,q,lo),pol(r,q,hi),pol(r,p,hi),c,c,c,c);
   for(const b of BANDS){
+    // solid panel, so nothing in the room shows through behind the networks
+    const A=(b.a0-3)*RAD,Z=(b.a1+3)*RAD,N=40,back=rgba(PANEL,1),edge=rgba(hex("#3b536d"),1);
+    for(let i=0;i<N;i++){
+      const p=A+(Z-A)*i/N,q=A+(Z-A)*(i+1)/N;
+      wall(p,q,y0-.32,y0+1.92,back);wall(p,q,y0+1.905,y0+1.92,edge);wall(p,q,y0-.32,y0-.305,edge);
+      for(const d of [-50,-70])wall(p,q,y0+topOf({dbm:d})-.003,y0+topOf({dbm:d})+.003,rgba(hex("#2a3d52"),1),R+.02);
+    }
+    wall(A,A+.005,y0-.32,y0+1.92,edge);wall(Z-.005,Z,y0-.32,y0+1.92,edge);
+    for(const [d,t] of [[-50,"Strong"],[-70,"Weak"]])ringText.add(label(t,"#a9bbcc","#0e1826"),pol(R,Z-.085,y0+topOf({dbm:d})),tangent(Z-.085),[0,1,0],.085);
     // congestion strip under the humps, coloured per 5 MHz
     for(let f=b.lo;f<b.hi;f+=5){
-      const e=Math.min(b.hi,f+5),l=load(b,f+2.5,false),c=rgba(ramp(l),l<.02?.35:.95),p=bearing(b,f),q=bearing(b,e);
-      ringMesh.quad(pol(R,p,y0-.13),pol(R,q,y0-.13),pol(R,q,y0-.01),pol(R,p,y0-.01),c,c,c,c);
+      const e=Math.min(b.hi,f+5),l=load(b,f+2.5,false),c=rgba(l<.02?hex("#1d3550"):ramp(l),1),p=bearing(b,f),q=bearing(b,e);
+      ringMesh.quad(pol(R,p,y0-.14),pol(R,q,y0-.14),pol(R,q,y0-.01),pol(R,p,y0-.01),c,c,c,c);
     }
-    for(const t of b.ticks){const a=bearing(b,chFreq(b,t));ringText.add(label(String(t),"#b9c9d9"),pol(R,a,y0-.2),tangent(a),[0,1,0],.1)}
-    const v=advise(b),mid=(b.a0+b.a1)/2*RAD;
-    ringText.add(label(b.name+"  ·  "+(v.n?verdict(v.l):"Empty")+"  ·  "+v.n+(v.n===1?" network":" networks"),"#eaf1f7"),pol(R,mid,y0+1.72),tangent(mid),[0,1,0],.15);
+    for(const t of b.ticks){const a=bearing(b,chFreq(b,t));ringText.add(label(String(t),"#eaf1f7"),pol(R,a,y0-.225),tangent(a),[0,1,0],.125)}
+    const v=advise(b),mid=(b.a0+b.a1)/2*RAD,tag=label(v.n?verdict(v.l):"Empty",v.n&&v.l>=.45?"#0b111a":"#ffffff",v.n?css(ramp(v.l)):"#2a3d52"),
+      name=label(b.name,"#ffffff"),cnt=label(v.n+(v.n===1?" network":" networks"),"#c3d2e0"),h=.17,w=[name,tag,cnt].map(l=>l.r*h),gap=.05;
+    let x=-(w[0]+w[1]+w[2]+2*gap)/2;
+    [name,tag,cnt].forEach((l,i)=>{const at=mid+(x+w[i]/2)/R;ringText.add(l,pol(R,at,y0+1.76),tangent(at),[0,1,0],h);x+=w[i]+gap});
   }
+  const spanOf=a=>a.width/2+Math.min(a.width*.14,6);
+  const outline=(a,r,col,lw)=>{const b=bandOf(a.freq),lo=Math.max(b.lo,a.centre-spanOf(a)),hi=Math.min(b.hi,a.centre+spanOf(a)),H=topOf(a),N=36,c=rgba(col,1),P=[];
+    for(let j=0;j<=N;j++){const f=lo+(hi-lo)*j/N;P.push([bearing(b,f),y0+profile(a,f)*H])}
+    for(let j=0;j<N;j++){ // offset along the normal, so steep sides are as thick as the top
+      const [p,yp]=P[j],[q,yq]=P[j+1],dx=(q-p)*R,dy=yq-yp,L=Math.hypot(dx,dy)||1,nx=-dy/L*lw/R,ny=dx/L*lw;
+      ringMesh.quad(pol(r,p-nx,yp-ny),pol(r,q-nx,yq-ny),pol(r,q+nx,yq+ny),pol(r,p+nx,yp+ny),c,c,c,c)}};
+  // tallest at the back, so every top edge stays visible even though the shapes are solid
   aps.forEach((a,i)=>{
-    const b=bandOf(a.freq),r=R-.012*(i+1),own=me&&a.bssid===me.bssid,hot=hover===a.bssid,col=hot?WHITE:own?YOU:OTHER,H=topOf(a);
-    const span=a.width/2+Math.min(a.width*.14,6),lo=Math.max(b.lo,a.centre-span),hi=Math.min(b.hi,a.centre+span),N=28;
-    const al=hot?.5:own?.42:.2,lw=hot?.02:.012;
+    const b=bandOf(a.freq),r=R-.012*(i+1),own=me&&a.bssid===me.bssid,hot=hover===a.bssid,col=own?YOU:netColor.get(a.ssid||a.bssid),H=topOf(a);
+    const lo=Math.max(b.lo,a.centre-spanOf(a)),hi=Math.min(b.hi,a.centre+spanOf(a)),N=36,top=rgba(mix(PANEL,col,hot?.72:.52),1),bot=rgba(mix(PANEL,col,hot?.5:.3),1);
     for(let j=0;j<N;j++){
-      const f=lo+(hi-lo)*j/N,g=lo+(hi-lo)*(j+1)/N,p=bearing(b,f),q=bearing(b,g),hp=profile(a,f)*H,hq=profile(a,g)*H;
-      ringMesh.quad(pol(r,p,y0),pol(r,q,y0),pol(r,q,y0+hq),pol(r,p,y0+hp),rgba(col,.04),rgba(col,.04),rgba(col,al),rgba(col,al));
-      ringMesh.quad(pol(r,p,y0+hp-lw),pol(r,q,y0+hq-lw),pol(r,q,y0+hq+lw),pol(r,p,y0+hp+lw),...Array(4).fill(rgba(col,.95)));
+      const f=lo+(hi-lo)*j/N,g=lo+(hi-lo)*(j+1)/N,p=bearing(b,f),q=bearing(b,g);
+      ringMesh.quad(pol(r,p,y0),pol(r,q,y0),pol(r,q,y0+profile(a,g)*H),pol(r,p,y0+profile(a,f)*H),bot,bot,top,top);
     }
+    outline(a,r,hot?WHITE:col,hot?.014:.01);
   });
+  const hotAp=aps.find(a=>a.bssid===hover);if(hotAp)outline(hotAp,R-.2,WHITE,.014);
   // names: strongest first, moved up when they would collide, dropped if there is no room
   for(const a of [...aps].sort((x,y)=>(y.bssid===hover)-(x.bssid===hover))){
     const b=bandOf(a.freq),own=me&&a.bssid===me.bssid,hot=a.bssid===hover,ang=bearing(b,clamp(a.centre,b.lo,b.hi));
     let name=a.ssid||"Hidden network";if(name.length>20)name=name.slice(0,19)+"…";
-    const l=label(name+"  "+a.dbm,hot?"#0b111a":own?"#5ef0c0":"#d3e0ec",hot?"#ffffff":"rgba(11,17,26,.72)"),h=.082,w=h*l.r/R/2+.008;
-    let y=y0+topOf(a)+.075,ok=false;
+    const l=label(name+"  "+a.dbm,hot||own?"#06231a":"#ffffff",hot?"#ffffff":own?"#5ef0c0":"#0b111a"),h=.105,w=h*l.r/R/2+.008;
+    let y=y0+topOf(a)+.08,ok=false;
     for(let t=0;t<6&&!ok;t++){ok=!taken.some(k=>Math.abs(k.a-ang)<k.w+w&&Math.abs(k.y-y)<h+.008);if(!ok)y+=.045}
     if((!ok||y>y0+1.6)&&!hot)continue;
+    y=Math.min(y,y0+1.6);
     taken.push({a:ang,w,y});
     ringText.add(l,pol(R-.25,ang,y),tangent(ang),[0,1,0],h);
   }
@@ -728,31 +753,33 @@ function sample(x,z,d){
 function buildTiles(){
   const g=CELL/2-.02;
   for(const t of tiles.values()){
-    const x=t.i*CELL,z=t.j*CELL,c=rgba(sigColor(t.d),.78);
+    const x=t.i*CELL,z=t.j*CELL,c=rgba(sigColor(t.d),.96);
     tileMesh.quad([x-g,.012,z+g],[x+g,.012,z+g],[x+g,.012,z-g],[x-g,.012,z-g],c,c,c,c);
     const a=ring.yaw,rt=[Math.cos(a),0,-Math.sin(a)],up=[-Math.sin(a),0,-Math.cos(a)];
-    tileText.add(label(String(Math.round(t.d)),"#ffffff","rgba(11,17,26,.6)"),[x,.02,z],rt,up,.13);
+    tileText.add(label(String(Math.round(t.d)),"#ffffff","#0b111a"),[x,.02,z],rt,up,.16);
   }
   tileMesh.up();tileText.up();
 }
 function demoWalk(){for(let i=-4;i<=4;i++)for(let j=-6;j<=1;j++)if((i+j*3)%7&&!(i>2&&j<-4))tiles.set(i+","+j,{i,j,n:1,d:-44-Math.hypot(i+4,j+6)*4.4-(i>1?6:0)})}
 
 /* ---------- control desk ---------- */
-const DW=1200,DH=720,dw=.9,dh=.54,dc=document.createElement("canvas"),dx=dc.getContext("2d");dc.width=DW;dc.height=DH;
+const DW=1200,DH=830,dw=1.05,dh=dw*DH/DW,dc=document.createElement("canvas"),dx=dc.getContext("2d");dc.width=DW;dc.height=DH;
+/* how dark the camera view is behind the networks; the button offers the next step */
+const DIM=[.6,.0,.95];let dimStep=0;
 let buttons=[],deskTex=null,hotBtn=null;
 function fit(t,w){if(dx.measureText(t).width<=w)return t;while(t.length>1&&dx.measureText(t+"…").width>w)t=t.slice(0,-1);return t+"…"}
 function text(t,x,y,size,color="#eaf1f7",weight=400,w=9999){dx.font=weight+" "+size+"px "+FONT;dx.fillStyle=color;dx.fillText(fit(t,w),x,y)}
 function wrap(t,x,y,size,w,color){dx.font="400 "+size+"px "+FONT;dx.fillStyle=color;let line="";for(const k of t.split(" ")){if(dx.measureText(line+k).width>w){dx.fillText(line,x,y);y+=size*1.35;line=""}line+=k+" "}dx.fillText(line,x,y)}
 function buildDesk(){
   dx.clearRect(0,0,DW,DH);dx.textBaseline="alphabetic";
-  dx.fillStyle="#101a27";dx.beginPath();dx.roundRect(0,0,DW,DH,36);dx.fill();
-  const me=mine(),a=S.aps.find(z=>z.bssid===hover)||me,dim="#a9bbcc";
+  dx.fillStyle="#0e1826";dx.strokeStyle="#4a6480";dx.lineWidth=5;dx.beginPath();dx.roundRect(3,3,DW-6,DH-6,36);dx.fill();dx.stroke();
+  const me=mine(),a=S.aps.find(z=>z.bssid===hover)||me,dim="#c3d2e0";
   if(S.error&&!S.aps.length){text("Can't scan for Wi-Fi",48,90,44,"#eaf1f7",600);wrap(S.error,48,150,32,1100,dim)}
   else if(!loaded||(!S.aps.length&&S.scanning))text("Scanning for networks. This takes up to 15 seconds.",48,90,34);
   else if(mode==="map"){
     text("Room map",48,84,44,"#eaf1f7",600);
     const d=link&&link.dbm;
-    text(d!=null?d+" dBm":"Not connected",48,190,84,d!=null?css(sigColor(d)):dim,600);
+    text(d!=null?d+" dBm":"Not connected",48,190,84,d!=null?css(mix(sigColor(d),WHITE,.4)):dim,600);
     if(d!=null)text(d>-55?"Excellent here":d>-65?"Good here":d>-73?"Weak here: expect slower speeds":"Poor here: expect drop-outs",48,246,34);
     wrap("Walk around slowly. Each floor tile shows the signal of your own network at that spot.",48,340,32,620,dim);
     text("Tiles mapped: "+tiles.size,48,470,32);
@@ -763,33 +790,34 @@ function buildDesk(){
       text(a===me?"Your network":"Pointed at",48,124,28,dim);
       const air=airtime(a),rows=[["Channel",a.channel+"  ("+bandOf(a.freq).name+")"],["Width",(a.widthAssumed?"probably ":"")+a.width+" MHz"],["Signal",(a.dbmEstimated?"about ":"")+(a===me&&link?link.dbm:a.dbm)+" dBm"],
         ["Airtime in use",air?pct(air.v):"not reported"],["Devices",a.stations!=null?String(a.stations):"not reported"]];
-      rows.forEach(([k,v],i)=>{text(k,48,190+i*58,32,dim);text(v,280,190+i*58,32,"#eaf1f7",600,270)});
+      rows.forEach(([k,v],i)=>{text(k,48,190+i*58,34,dim);text(v,300,190+i*58,34,"#ffffff",600,270)});
       if(air)text(air.by[0].toUpperCase()+air.by.slice(1),48,480,26,dim);
     }else{text("Not connected to Wi-Fi",48,82,40,"#eaf1f7",600);wrap("Point at a hump to see its details.",48,140,32,480,dim)}
     dx.fillStyle="#2a3c50";dx.fillRect(584,48,2,440);
     [BANDS[1],BANDS[0],BANDS[2]].forEach((b,i)=>{
       const v=advise(b),y=84+i*152;
       dx.fillStyle=v.n?css(ramp(v.l)):"#2a3c50";dx.beginPath();dx.roundRect(624,y-34,16,104,8);dx.fill();
-      text(b.name,664,y,38,"#eaf1f7",600);text(v.n?verdict(v.l)+" ("+pct(v.l)+")":"Empty",850,y,34);
-      text(v.text,664,y+46,30,dim,400,500);
+      text(b.name,664,y,40,"#ffffff",600);text(v.n?verdict(v.l)+" ("+pct(v.l)+")":"Empty",850,y,36,"#ffffff",600);
+      text(v.text,664,y+48,34,dim,400,500);
     });
   }
   // buttons
   const L=[["mode",mode==="map"?"Networks":"Room map"]];
   if(mode==="map")L.push(["clear","Clear map"]);else if(!demo)L.push(["scan",S.scanning?"Scanning…":"Scan now"]);
-  if(!demo)L.push(["pause",S.paused?"Resume":"Pause scans"]);
+  if(!demo)L.push(["pause",S.paused?"Resume scans":"Pause scans"]);
+  if(xr&&see&&mode!=="map")L.push(["room",["Room: dimmed","Room: clear","Room: hidden"][dimStep]]);
   if(xr)L.push(["centre","Recentre"],["exit","Exit VR"]);
   if(S.error&&!S.aps.length&&!demo)L.push(["demo","Show an example"]);
-  const w=Math.min(270,(DW-96-(L.length-1)*16)/L.length);
-  buttons=L.map(([id,t],i)=>({id,x:48+i*(w+16),y:530,w,h:92,t}));
-  for(const k of buttons){dx.fillStyle=hotBtn===k.id?"#5ef0c0":"#22344a";dx.beginPath();dx.roundRect(k.x,k.y,k.w,k.h,16);dx.fill();
-    dx.textAlign="center";text(k.t,k.x+k.w/2,k.y+57,31,hotBtn===k.id?"#06231a":"#eaf1f7",600,k.w-16);dx.textAlign="left"}
+  const per=L.length>3?Math.ceil(L.length/2):3,w=(DW-96-(per-1)*16)/per;
+  buttons=L.map(([id,t],i)=>({id,x:48+i%per*(w+16),y:524+Math.floor(i/per)*110,w,h:96,t}));
+  for(const k of buttons){dx.fillStyle=hotBtn===k.id?"#5ef0c0":"#2c435e";dx.beginPath();dx.roundRect(k.x,k.y,k.w,k.h,16);dx.fill();
+    dx.textAlign="center";text(k.t,k.x+k.w/2,k.y+60,36,hotBtn===k.id?"#06231a":"#ffffff",600,k.w-16);dx.textAlign="left"}
   const st=notice||(demo?"Example data, not your Wi-Fi":S.error&&S.aps.length?S.error:S.paused?"Scans paused. Signal strength stays live.":S.age==null?"":"Scans every 30 seconds");
-  text(st,48,674,28,demo||S.error?"#f2b233":dim,400,1100);
+  text(st,48,784,30,demo||S.error?"#f2b233":dim,400,1100);
   deskTex=texture(dc,deskTex);
 }
 /* desk plane in its own frame: a sloped board in front of you, below eye level */
-function deskPlane(){const t=38*RAD;return {c:[0,ring.eye-.6,-.95],r:[1,0,0],u:[0,Math.cos(t),-Math.sin(t)]}}
+function deskPlane(){const t=38*RAD;return {c:[0,ring.eye-.7,-.98],r:[1,0,0],u:[0,Math.cos(t),-Math.sin(t)]}}
 function buildDeskMesh(){const d=deskPlane(),P=(s,t)=>add(add(d.c,d.r,s*dw/2),d.u,t*dh/2);deskMesh.quad(P(-1,-1),P(1,-1),P(1,1),P(-1,1),[0,1,0,0],[1,1,0,0],[1,0,0,0],[0,0,0,0]).up()}
 
 let xr=null;
@@ -881,7 +909,7 @@ function xrFrame(t,fr){
   xr.requestAnimationFrame(xrFrame);
   const layer=xr.renderState.baseLayer,pose=fr.getViewerPose(space);
   gl.bindFramebuffer(gl.FRAMEBUFFER,layer.framebuffer);
-  if(see)gl.clearColor(0,0,0,0);else gl.clearColor(.043,.067,.102,1);
+  if(see)gl.clearColor(0,0,0,mode==="map"?0:DIM[dimStep]);else gl.clearColor(.043,.067,.102,1);
   gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
   if(!pose)return;
   const m=pose.transform.matrix,head=[m[12],m[13],m[14]],hy=yawOf(m);
@@ -897,10 +925,10 @@ function xrFrame(t,fr){
   for(const s of xr.inputSources){
     const p=fr.getPose(s.targetRaySpace,space);if(!p||s.targetRayMode==="screen")continue;
     const q=p.transform.matrix,o=xf(q,[0,0,0],1),d=norm(xf(q,[0,0,-1],0)),h=pick(o,d);hits.push(h);
-    const end=add(o,d,h.t),c=h.btn||h.ap?rgba(YOU,.95):rgba(WHITE,.6),fade=rgba(WHITE,.15);
+    const end=add(o,d,h.t),c=h.btn||h.ap?rgba(YOU,.95):rgba(WHITE,.6),fade=rgba(WHITE,.7);
     if(s.targetRayMode==="tracked-pointer")for(const w of [norm(cross(d,[0,1,.01])),norm(cross(cross(d,[0,1,.01]),d))])
-      rayMesh.quad(add(o,w,-.002),add(o,w,.002),add(end,w,.002),add(end,w,-.002),c,c,fade,fade);
-    const rt=norm(cross(sub(end,head),[0,1,.01])),up=norm(cross(rt,sub(end,head))),z=.006*Math.max(1,h.t);
+      rayMesh.quad(add(o,w,-.003),add(o,w,.003),add(end,w,.003),add(end,w,-.003),c,c,fade,fade);
+    const rt=norm(cross(sub(end,head),[0,1,.01])),up=norm(cross(rt,sub(end,head))),z=.009*Math.max(1,h.t);
     rayMesh.quad(add(end,rt,-z),add(end,up,-z),add(end,rt,z),add(end,up,z),c,c,c,c);
   }
   rayMesh.up();setHover(hits);

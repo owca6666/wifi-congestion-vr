@@ -47,6 +47,13 @@ try:
     v.evaluate("H.x+=.5;H.z-=.3");v.wait_for_timeout(1100)
   print("tiles",v.evaluate("tiles.size"));v.evaluate("H.pitch=-.6");v.wait_for_timeout(300);v.screenshot(path="test/xrmap.png")
   v.evaluate(aim,"exit");v.wait_for_timeout(300);print("xr after exit",v.evaluate("xr"))
+  # passthrough: paint a bright room wherever the headset would show the cameras
+  r=pg(1800,900,True);r.goto("file://"+os.path.abspath("src/index.html"));r.wait_for_timeout(1500)
+  r.evaluate("(()=>{const o=gl.clearColor.bind(gl);window.dimSeen=[];gl.clearColor=(x,y,z,a)=>{if(see){dimSeen.push(a);const k=.75*(1-a);o(x+k,y+k,z+k,1)}else o(x,y,z,a)}})()")
+  r.click("#ar");r.wait_for_timeout(1200);r.evaluate("H.yaw=.15;H.pitch=-.12");r.wait_for_timeout(400);r.screenshot(path="test/ar.png")
+  print("ar btns",r.evaluate("buttons.map(b=>b.t)"))
+  for i in range(3):r.evaluate(aim,"room");r.wait_for_timeout(300);print("dim",r.evaluate("dimSeen.at(-1)"))
+  r.evaluate(aim,"mode");r.wait_for_timeout(300);print("map dim",r.evaluate("dimSeen.at(-1)"))
   b.close()
  import urllib.request as u
  def st(h):

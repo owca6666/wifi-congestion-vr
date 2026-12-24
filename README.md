@@ -6,8 +6,6 @@ See the Wi-Fi networks crowding the air around you, in VR on the Steam Frame. It
 
 *Screenshots use made-up networks.*
 
-> **Status:** 1.0, tested with simulated Wi-Fi tools and a simulated headset. It has not been confirmed on a real Steam Frame yet. Please open an issue with what you see.
-
 ## Install
 
 You need SteamOS 0.5 or newer. In desktop mode on the Frame, open Konsole and run:
@@ -28,9 +26,10 @@ bash <(curl -fsSL https://raw.githubusercontent.com/owca6666/wifi-congestion-vr/
 
 ## What you see
 
-- **Networks:** each network is a hump on a ring around you. Width is the channels it uses, height is signal strength. The strip underneath runs from blue (quiet) to red (crowded).
+- **Networks:** each network is a hump on a ring around you. Width is the channels it uses, height is signal strength. Your own network is green. The strip underneath runs from blue (quiet) to red (crowded).
 - **Control desk:** your network's details, plus a quieter channel for each band if there is one. Point at a hump to see that network instead.
 - **Room map:** walk around, and floor tiles colour in with your own Wi-Fi signal at each spot. **Enter VR and see my room** shows this over your real room, if the browser supports it.
+- **Room brightness:** when you can see your room, the **Room** button switches between dimmed, clear and hidden. The room map always shows the room undimmed, so you can see where you walk.
 
 ![Floor tiles coloured by signal strength](docs/room-map.png)
 
