@@ -28,35 +28,37 @@ bash <(curl -fsSL https://raw.githubusercontent.com/owca6666/wifi-congestion-vr/
 
 - **Networks:** each network is a hump on a ring around you. Width is the channels it uses, height is signal strength. Your own network is green. The strip underneath runs from blue (quiet) to red (crowded).
 - **Control desk:** your network's details, plus a quieter channel for each band if there is one. Point at a hump to see that network instead.
-- **Room map:** walk around, and floor tiles colour in with your own Wi-Fi signal at each spot. **Enter VR and see my room** shows this over your real room, if the browser supports it.
+- **PC link:** a white frame marks the channels the headset uses to talk to its PC adapter, and the desk says whether another network shares them.
+- **Room map:** walk around, and floor tiles colour in with your own Wi-Fi signal or lag at each spot. Both are recorded in one walk, and **Show lag** or **Show signal** switches the view. Stand still for two seconds per spot for a good lag reading. **Enter VR and see my room** shows this over your real room, if the browser supports it.
 - **Room brightness:** when you can see your room, the **Room** button switches between dimmed, clear and hidden. The room map always shows the room undimmed, so you can see where you walk.
 
-![Floor tiles coloured by signal strength](docs/room-map.png)
+![Floor tiles coloured by lag](docs/lag-map.png)
 
 ## Limits
 
 - The headset can't tell where a signal comes from. A hump's position shows its channel, not where the router is.
 - Congestion scores are estimates from channel overlap, signal strength and reported load. "Airtime in use" is a real reading, but not every router reports it.
-- Wi-Fi scans can interrupt streaming from a PC. The app scans every 30 seconds while open, so press **Pause scans** or close it when streaming.
+- Lag is the time to your router and back. It doesn't cover your internet connection or the direct link to a PC adapter. The headset's Wi-Fi power saving can add a few milliseconds.
+- Wi-Fi scans can interrupt streaming from a PC. The app scans every 30 seconds while open, so press **Pause scans** or close it when streaming. Scans wait by themselves while the room map is open.
 
 ## Privacy
 
-The scanner listens on `localhost` only. Network names and readings stay on the headset, and nothing is saved or uploaded.
+The scanner listens on `localhost` only. Network names and readings stay on the headset, and nothing is saved or uploaded. The lag test only contacts your own router.
 
 ## Troubleshooting
 
 - **No Enter VR button:** check for SteamOS 0.5 or newer and Chromium 157 or newer.
-- **No networks:** run `python3 ~/.local/share/wifi-congestion-vr/server.py --check` to see the error.
+- **No networks:** run `python3 ~/.local/share/wifi-congestion-vr/server.py --check` to see the error. It also shows whether the PC link and lag test work.
 - **Anything else:** the log is `~/.local/share/wifi-congestion-vr/log.txt`. It doesn't list networks, but `--check` does, so remove names you'd rather not share.
 
 ## Development
 
 | Path | What it is |
 | --- | --- |
-| `src/server.py` | Scanner (`nmcli` and `iw`) and local web server, Python standard library only |
+| `src/server.py` | Scanner (`nmcli`, `iw` and `ping`) and local web server, Python standard library only |
 | `src/index.html` | The VR scene, plain WebGL 2 and WebXR |
 | `build.sh` | Packs `src/` into `install-wifi-congestion-vr.sh`. Run it after every change |
-| `test/` | Simulated `nmcli`, `iw` and `flatpak`, and a page test with a simulated headset |
+| `test/` | Simulated `nmcli`, `iw`, `ip`, `ping` and `flatpak`, and a page test with a simulated headset |
 
 Open `src/index.html` directly in a browser for a preview with example data.
 

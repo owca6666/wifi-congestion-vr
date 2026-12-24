@@ -3,14 +3,15 @@
 
 Listens on this device only. Nothing is stored or sent anywhere.
 """
-import argparse, json, os, re, shutil, subprocess, sys, threading, time, urllib.request
+import argparse, json, os, re, shutil, socket, statistics, subprocess, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.1"
+VERSION = "1.2"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 CHROMIUM = "org.chromium.Chromium"
 SCAN_EVERY = 30      # seconds between scans
+LAG_IDLE = 3         # stop measuring lag when the page has not asked for this long
 IDLE_AFTER = 10      # stop scanning when the page has not asked for this long
 
 
@@ -149,6 +150,55 @@ def parse_survey(text):
     return out
 
 
+def parse_pc_link(text):
+    """Find the headset's own access point (its link to the PC adapter) in `iw dev`."""
+    best = None
+    for block in re.split(r"(?m)^\s*(?=Interface )", text):
+        m = re.match(r"Interface (\S+)", block)
+        if not m or not (m.group(1) == "wlanap" or re.search(r"^\s*type AP\s*$", block, re.M)):
+            continue
+        ch = re.search(r"channel \d+ \(([\d.]+) MHz\)(?:, width: (\d+) MHz)?(?:.*?center1: ([\d.]+) MHz)?", block)
+        addr = re.search(r"addr ([0-9a-f:]{17})", block)
+        link = {"iface": m.group(1), "bssid": addr.group(1) if addr else None, "freq": None}
+        if ch:
+            freq, width = float(ch.group(1)), int(ch.group(2) or 20)
+            link.update(freq=freq, width=width, channel=channel_of(freq),
+                        centre=float(ch.group(3)) if ch.group(3) else centre_of(freq, width))
+        if best is None or link["iface"] == "wlanap":
+            best = link
+    return best
+
+
+def ping(host):
+    """Five quick pings: (median ms or None, replies, sent). Raises if ping can't run."""
+    code, out, err = run(["ping", "-n", "-c", "5", "-i", "0.2", "-W", "1", host], 8)
+    if code not in (0, 1):
+        raise RuntimeError(err or "ping failed")
+    times = [float(t) for t in re.findall(r"time[=<]([\d.]+)", out)]
+    # The first reply often includes the radio waking up, so leave it out when there are others.
+    use = times[1:] if len(times) > 2 else times
+    return (statistics.median(use) if use else None), len(times), 5
+
+
+def knock(host):
+    """Same idea without ping: time a TCP connection. A refusal is an answer too."""
+    times = []
+    for _ in range(5):
+        for port in (80, 443, 53):
+            t = time.monotonic()
+            try:
+                socket.create_connection((host, port), 0.4).close()
+            except ConnectionRefusedError:
+                pass
+            except OSError:
+                continue
+            times.append((time.monotonic() - t) * 1000)
+            break
+        time.sleep(0.1)
+    use = times[1:] if len(times) > 2 else times
+    return (statistics.median(use) if use else None), len(times), 5
+
+
 def merge(aps, extra):
     known = {a["bssid"] for a in aps}
     for ap in aps:
@@ -182,12 +232,15 @@ class Scanner:
     def __init__(self):
         self.lock = threading.Lock()
         self.wake = threading.Event()
-        self.state = {"aps": [], "survey": {}, "error": None, "iface": None}
+        self.state = {"aps": [], "survey": {}, "error": None, "iface": None, "pc": None}
         self.last_scan = self.last_try = 0.0
         self.last_client = 0.0
         self.paused = self.scanning = self.want = False
         self.totals = {}
         self.link_cache = (0.0, None)
+        self.last_lag = 0.0
+        self.lag = {"seq": 0, "ms": None, "got": 0, "sent": 0, "error": None}
+        self.heard = {}         # method -> it has worked at least once
 
     def interface(self):
         code, out, err = run(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device"])
@@ -221,9 +274,55 @@ class Scanner:
         aps = merge(aps, parse_iw_scan(dump) if not code else {})
         code, text, _ = run(["iw", "dev", dev, "survey", "dump"])
         survey = {} if code else self.busy(parse_survey(text))
+        pc = self.pc_link()
+        if pc:
+            aps = [a for a in aps if a["bssid"] != pc["bssid"]]
         with self.lock:
-            self.state = {"aps": aps, "survey": survey, "error": None, "iface": dev}
+            self.state = {"aps": aps, "survey": survey, "error": None, "iface": dev, "pc": pc}
             self.last_scan = time.monotonic()
+
+    def pc_link(self):
+        code, out, _ = run(["iw", "dev"])
+        pc = None if code else parse_pc_link(out)
+        if pc:
+            code, out, _ = run(["iw", "dev", pc["iface"], "station", "dump"])
+            pc["connected"] = None if code else len(re.findall(r"(?m)^Station ", out))
+        return pc
+
+    def measure_lag(self):
+        dev = self.state["iface"] or self.interface()
+        _, out, _ = run(["ip", "-4", "route", "show", "default", "dev", dev])
+        gw = re.search(r"default via ([\d.]+)", out)
+        if not gw:
+            raise RuntimeError("No router found on this network")
+        for method in (ping, knock):
+            if self.heard.get(knock) and method is ping and not self.heard.get(ping):
+                continue        # this router ignores ping; don't keep trying it
+            try:
+                ms, got, sent = method(gw.group(1))
+            except RuntimeError:
+                continue
+            if got:
+                self.heard[method] = True
+            if got or self.heard.get(method):
+                return ms, got, sent
+        raise RuntimeError("Your router doesn't answer lag tests")
+
+    def lag_loop(self):
+        while True:
+            if time.monotonic() - self.last_lag > LAG_IDLE:
+                time.sleep(0.2)
+                continue
+            clean = not self.scanning
+            try:
+                ms, got, sent = self.measure_lag()
+                new = {"ms": None if ms is None else round(ms, 1), "got": got, "sent": sent, "error": None}
+            except Exception as e:
+                new = {"ms": None, "got": 0, "sent": 0, "error": str(e)}
+                time.sleep(1)
+            # Scanning takes the radio away for a moment, which would look like lag.
+            if clean and not self.scanning:
+                self.lag = dict(new, seq=self.lag["seq"] + 1)
 
     def busy(self, survey):
         """Counters only ever grow, so use the change since the last scan when there is one."""
@@ -245,7 +344,8 @@ class Scanner:
             now = time.monotonic()
             watched = now - self.last_client < IDLE_AFTER
             due = not self.last_try or now - self.last_try >= SCAN_EVERY
-            if watched and (self.want or (due and not self.paused)):
+            measuring = now - self.last_lag < LAG_IDLE and self.last_scan
+            if watched and (self.want or (due and not self.paused and not measuring)):
                 self.want, self.scanning = False, True
                 try:
                     self.scan()
@@ -321,6 +421,9 @@ def make_handler(scanner, port):
                 return self.reply(200, scanner.snapshot())
             if self.path == "/api/link":
                 return self.reply(200, {"link": scanner.link()})
+            if self.path == "/api/lag":
+                scanner.last_lag = time.monotonic()
+                return self.reply(200, scanner.lag)
             self.reply(404, {"error": "not found"})
 
         def do_POST(self):
@@ -365,6 +468,14 @@ def main():
         print("Interface %s, %d networks, airtime data for %d channels" % (s["iface"], len(s["aps"]), len(s["survey"])))
         for a in sorted(s["aps"], key=lambda a: -a["dbm"]):
             print("%5d dBm  ch %-3d %3d MHz  %s" % (a["dbm"], a["channel"], a["width"], a["ssid"] or "(hidden)"))
+        pc = s["pc"]
+        print("PC link: " + ("not found" if not pc else "%s, channel %d, %d MHz, connected: %s" % (
+            pc["iface"], pc["channel"], pc["width"], pc["connected"]) if pc["freq"] else pc["iface"] + ", off"))
+        try:
+            ms, got, sent = scanner.measure_lag()
+            print("Lag to router: %s, %d of %d answered" % ("none" if ms is None else "%.1f ms" % ms, got, sent))
+        except RuntimeError as e:
+            print("Lag to router: " + str(e))
         return
     try:
         srv = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(scanner, args.port))
@@ -381,6 +492,7 @@ def main():
         return
     srv.daemon_threads = True
     threading.Thread(target=scanner.loop, daemon=True).start()
+    threading.Thread(target=scanner.lag_loop, daemon=True).start()
     if args.no_browser:
         print("Open http://localhost:%d/" % args.port)
         try:

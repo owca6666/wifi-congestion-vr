@@ -36,6 +36,9 @@ try:
   a=pg(1400,850);a.goto("file://"+os.path.abspath("src/index.html"));a.wait_for_timeout(1500);a.screenshot(path="test/demo.png")
   a.evaluate("yaw=-1.75;pitch=-.02");a.wait_for_timeout(600);a.screenshot(path="test/demo24.png")
   a.evaluate("yaw=0;pitch=-.45;act('mode')");a.wait_for_timeout(600);a.screenshot(path="test/map.png")
+  a.evaluate("act('metric')");a.wait_for_timeout(500);a.screenshot(path="test/lag.png")
+  a.evaluate("act('mode');yaw=1.45;pitch=-.05");a.wait_for_timeout(600);a.screenshot(path="test/six.png")
+  a.evaluate("yaw=0;pitch=-.45");a.wait_for_timeout(600);a.screenshot(path="test/desk.png")
   l=pg(1400,850);l.goto("http://localhost:47813/");l.wait_for_timeout(5000);print("live",l.evaluate("[S.aps.length,link&&link.bssid,S.error,mine().ssid,advise(BANDS[0]).text]"));l.screenshot(path="test/live.png")
   v=pg(1800,900,True);v.goto("http://localhost:47813/");v.wait_for_timeout(3000);v.click("#vr");v.wait_for_timeout(1200);v.screenshot(path="test/xr.png")
   # aim the controller at each button and press it
@@ -45,7 +48,7 @@ try:
   v.evaluate(aim,"mode");v.wait_for_timeout(300);print("mode",v.evaluate("mode"))
   for i in range(6):
     v.evaluate("H.x+=.5;H.z-=.3");v.wait_for_timeout(1100)
-  print("tiles",v.evaluate("tiles.size"));v.evaluate("H.pitch=-.6");v.wait_for_timeout(300);v.screenshot(path="test/xrmap.png")
+  print("tiles",v.evaluate("tiles.size"),"lag",v.evaluate("JSON.stringify(lag)"));v.wait_for_timeout(3500);v.evaluate(aim,"metric");v.wait_for_timeout(300);print("metric",v.evaluate("metric"),"lag tiles",v.evaluate("[...tiles.values()].filter(t=>t.lags.length).map(t=>t.lags)"));v.evaluate("H.pitch=-.6");v.wait_for_timeout(300);v.screenshot(path="test/xrmap.png")
   v.evaluate(aim,"exit");v.wait_for_timeout(300);print("xr after exit",v.evaluate("xr"))
   # passthrough: paint a bright room wherever the headset would show the cameras
   r=pg(1800,900,True);r.goto("file://"+os.path.abspath("src/index.html"));r.wait_for_timeout(1500)

@@ -1,0 +1,4 @@
+#!/bin/bash
+[ "$NOPING" = deny ] && { echo "ping: socket: Operation not permitted" >&2; exit 2; }
+[ "$NOPING" = silent ] && { echo "5 packets transmitted, 0 received"; exit 1; }
+sleep .8; for t in 95 4.1 5.2 4.8 30; do echo "64 bytes from x: icmp_seq=1 ttl=64 time=$t ms"; done

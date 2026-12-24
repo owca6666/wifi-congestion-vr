@@ -59,14 +59,15 @@ cat > "$DIR/server.py" <<'__WCV_END__' || fail "can't write to $DIR."
 
 Listens on this device only. Nothing is stored or sent anywhere.
 """
-import argparse, json, os, re, shutil, subprocess, sys, threading, time, urllib.request
+import argparse, json, os, re, shutil, socket, statistics, subprocess, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.1"
+VERSION = "1.2"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 CHROMIUM = "org.chromium.Chromium"
 SCAN_EVERY = 30      # seconds between scans
+LAG_IDLE = 3         # stop measuring lag when the page has not asked for this long
 IDLE_AFTER = 10      # stop scanning when the page has not asked for this long
 
 
@@ -205,6 +206,55 @@ def parse_survey(text):
     return out
 
 
+def parse_pc_link(text):
+    """Find the headset's own access point (its link to the PC adapter) in `iw dev`."""
+    best = None
+    for block in re.split(r"(?m)^\s*(?=Interface )", text):
+        m = re.match(r"Interface (\S+)", block)
+        if not m or not (m.group(1) == "wlanap" or re.search(r"^\s*type AP\s*$", block, re.M)):
+            continue
+        ch = re.search(r"channel \d+ \(([\d.]+) MHz\)(?:, width: (\d+) MHz)?(?:.*?center1: ([\d.]+) MHz)?", block)
+        addr = re.search(r"addr ([0-9a-f:]{17})", block)
+        link = {"iface": m.group(1), "bssid": addr.group(1) if addr else None, "freq": None}
+        if ch:
+            freq, width = float(ch.group(1)), int(ch.group(2) or 20)
+            link.update(freq=freq, width=width, channel=channel_of(freq),
+                        centre=float(ch.group(3)) if ch.group(3) else centre_of(freq, width))
+        if best is None or link["iface"] == "wlanap":
+            best = link
+    return best
+
+
+def ping(host):
+    """Five quick pings: (median ms or None, replies, sent). Raises if ping can't run."""
+    code, out, err = run(["ping", "-n", "-c", "5", "-i", "0.2", "-W", "1", host], 8)
+    if code not in (0, 1):
+        raise RuntimeError(err or "ping failed")
+    times = [float(t) for t in re.findall(r"time[=<]([\d.]+)", out)]
+    # The first reply often includes the radio waking up, so leave it out when there are others.
+    use = times[1:] if len(times) > 2 else times
+    return (statistics.median(use) if use else None), len(times), 5
+
+
+def knock(host):
+    """Same idea without ping: time a TCP connection. A refusal is an answer too."""
+    times = []
+    for _ in range(5):
+        for port in (80, 443, 53):
+            t = time.monotonic()
+            try:
+                socket.create_connection((host, port), 0.4).close()
+            except ConnectionRefusedError:
+                pass
+            except OSError:
+                continue
+            times.append((time.monotonic() - t) * 1000)
+            break
+        time.sleep(0.1)
+    use = times[1:] if len(times) > 2 else times
+    return (statistics.median(use) if use else None), len(times), 5
+
+
 def merge(aps, extra):
     known = {a["bssid"] for a in aps}
     for ap in aps:
@@ -238,12 +288,15 @@ class Scanner:
     def __init__(self):
         self.lock = threading.Lock()
         self.wake = threading.Event()
-        self.state = {"aps": [], "survey": {}, "error": None, "iface": None}
+        self.state = {"aps": [], "survey": {}, "error": None, "iface": None, "pc": None}
         self.last_scan = self.last_try = 0.0
         self.last_client = 0.0
         self.paused = self.scanning = self.want = False
         self.totals = {}
         self.link_cache = (0.0, None)
+        self.last_lag = 0.0
+        self.lag = {"seq": 0, "ms": None, "got": 0, "sent": 0, "error": None}
+        self.heard = {}         # method -> it has worked at least once
 
     def interface(self):
         code, out, err = run(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device"])
@@ -277,9 +330,55 @@ class Scanner:
         aps = merge(aps, parse_iw_scan(dump) if not code else {})
         code, text, _ = run(["iw", "dev", dev, "survey", "dump"])
         survey = {} if code else self.busy(parse_survey(text))
+        pc = self.pc_link()
+        if pc:
+            aps = [a for a in aps if a["bssid"] != pc["bssid"]]
         with self.lock:
-            self.state = {"aps": aps, "survey": survey, "error": None, "iface": dev}
+            self.state = {"aps": aps, "survey": survey, "error": None, "iface": dev, "pc": pc}
             self.last_scan = time.monotonic()
+
+    def pc_link(self):
+        code, out, _ = run(["iw", "dev"])
+        pc = None if code else parse_pc_link(out)
+        if pc:
+            code, out, _ = run(["iw", "dev", pc["iface"], "station", "dump"])
+            pc["connected"] = None if code else len(re.findall(r"(?m)^Station ", out))
+        return pc
+
+    def measure_lag(self):
+        dev = self.state["iface"] or self.interface()
+        _, out, _ = run(["ip", "-4", "route", "show", "default", "dev", dev])
+        gw = re.search(r"default via ([\d.]+)", out)
+        if not gw:
+            raise RuntimeError("No router found on this network")
+        for method in (ping, knock):
+            if self.heard.get(knock) and method is ping and not self.heard.get(ping):
+                continue        # this router ignores ping; don't keep trying it
+            try:
+                ms, got, sent = method(gw.group(1))
+            except RuntimeError:
+                continue
+            if got:
+                self.heard[method] = True
+            if got or self.heard.get(method):
+                return ms, got, sent
+        raise RuntimeError("Your router doesn't answer lag tests")
+
+    def lag_loop(self):
+        while True:
+            if time.monotonic() - self.last_lag > LAG_IDLE:
+                time.sleep(0.2)
+                continue
+            clean = not self.scanning
+            try:
+                ms, got, sent = self.measure_lag()
+                new = {"ms": None if ms is None else round(ms, 1), "got": got, "sent": sent, "error": None}
+            except Exception as e:
+                new = {"ms": None, "got": 0, "sent": 0, "error": str(e)}
+                time.sleep(1)
+            # Scanning takes the radio away for a moment, which would look like lag.
+            if clean and not self.scanning:
+                self.lag = dict(new, seq=self.lag["seq"] + 1)
 
     def busy(self, survey):
         """Counters only ever grow, so use the change since the last scan when there is one."""
@@ -301,7 +400,8 @@ class Scanner:
             now = time.monotonic()
             watched = now - self.last_client < IDLE_AFTER
             due = not self.last_try or now - self.last_try >= SCAN_EVERY
-            if watched and (self.want or (due and not self.paused)):
+            measuring = now - self.last_lag < LAG_IDLE and self.last_scan
+            if watched and (self.want or (due and not self.paused and not measuring)):
                 self.want, self.scanning = False, True
                 try:
                     self.scan()
@@ -377,6 +477,9 @@ def make_handler(scanner, port):
                 return self.reply(200, scanner.snapshot())
             if self.path == "/api/link":
                 return self.reply(200, {"link": scanner.link()})
+            if self.path == "/api/lag":
+                scanner.last_lag = time.monotonic()
+                return self.reply(200, scanner.lag)
             self.reply(404, {"error": "not found"})
 
         def do_POST(self):
@@ -421,6 +524,14 @@ def main():
         print("Interface %s, %d networks, airtime data for %d channels" % (s["iface"], len(s["aps"]), len(s["survey"])))
         for a in sorted(s["aps"], key=lambda a: -a["dbm"]):
             print("%5d dBm  ch %-3d %3d MHz  %s" % (a["dbm"], a["channel"], a["width"], a["ssid"] or "(hidden)"))
+        pc = s["pc"]
+        print("PC link: " + ("not found" if not pc else "%s, channel %d, %d MHz, connected: %s" % (
+            pc["iface"], pc["channel"], pc["width"], pc["connected"]) if pc["freq"] else pc["iface"] + ", off"))
+        try:
+            ms, got, sent = scanner.measure_lag()
+            print("Lag to router: %s, %d of %d answered" % ("none" if ms is None else "%.1f ms" % ms, got, sent))
+        except RuntimeError as e:
+            print("Lag to router: " + str(e))
         return
     try:
         srv = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(scanner, args.port))
@@ -437,6 +548,7 @@ def main():
         return
     srv.daemon_threads = True
     threading.Thread(target=scanner.loop, daemon=True).start()
+    threading.Thread(target=scanner.lag_loop, daemon=True).start()
     if args.no_browser:
         print("Open http://localhost:%d/" % args.port)
         try:
@@ -515,7 +627,7 @@ const pct=v=>Math.round(v*100)+"%";
 
 /* ---------- data ---------- */
 let S={aps:[],survey:{},error:null,paused:false,scanning:false,age:null},link=null,demo=false,loaded=false;
-let mode="spectrum",hover=null,tiles=new Map(),dirty=true,notice="";
+let mode="spectrum",metric="signal",lag=null,hover=null,tiles=new Map(),dirty=true,notice="";
 function demoState(){
   const A=(ssid,freq,width,centre,dbm,util,stations,inuse)=>({ssid,bssid:"02:00:"+((freq*7+dbm*-13)%89+10)+":"+(ssid.length+10)+":"+(-dbm)+":0"+(inuse?1:2),
     freq,width,centre,dbm,util,stations,inuse:!!inuse,channel:Math.round((freq-(freq<2500?2407:freq<5950?5000:5950))/5)});
@@ -523,7 +635,7 @@ function demoState(){
     A("Number 9",5500,160,5570,-70,.12,3),A("Attic Router",5745,80,5775,-79,.06,1),A("Lantern House",2437,20,2437,-44,.52,6),
     A("Flat 12",2437,20,2437,-61,.47,5),A("BeechRoad",2412,20,2412,-58,.63,11),A("Printer-Setup",2437,20,2437,-69,null,null),A("Corner Cafe",2462,20,2462,-74,.41,8),
     A("Number 9",2422,40,2432,-77,.35,3),A("",2412,20,2412,-82,null,null),A("Number 9",6135,160,6185,-71,.03,1),A("Lantern House",5975,80,5985,-55,.05,2)],
-    survey:{"5180":.44},error:null,paused:false,scanning:false,age:4};
+    survey:{"5180":.44},pc:{iface:"wlanap",freq:6135,width:160,centre:6185,channel:37,connected:1},error:null,paused:false,scanning:false,age:4};
 }
 const bandNets=b=>S.aps.filter(a=>bandOf(a.freq)===b);
 const mine=()=>S.aps.find(a=>link&&a.bssid===link.bssid)||S.aps.find(a=>a.inuse)||null;
@@ -562,6 +674,17 @@ function advise(b){
   else text=(own?"Better: ":"Quietest: ")+blockName(best.k);
   return {l,text,n:nets.length,own,best};
 }
+/* the Frame's own radio link to the PC adapter, checked against everything heard nearby */
+function pcLink(){
+  const p=S.pc;
+  if(!p||!p.freq)return {off:true,text:p?"Off until you stream from a PC":"Not found on this headset"};
+  const lo=p.centre-p.width/2,hi=p.centre+p.width/2,b=bandOf(p.freq);let t=0,n=0;
+  const hits=S.aps.filter(a=>Math.min(hi,a.centre+a.width/2)-Math.max(lo,a.centre-a.width/2)>1).sort((x,y)=>y.dbm-x.dbm);
+  for(let f=lo+10;f<hi;f+=20){t+=load(b,f,false);n++}
+  const m=mine(),own=hits.find(a=>m&&sameRouter(a,m)),top=hits[0];
+  return {p,b,lo,hi,hits,l:n?t/n:0,text:p.connected===0?"On, but no PC is connected":own?"Your own router overlaps it":!top?"Nobody else heard on it":
+    "Shared with "+(top.ssid?top.ssid.slice(0,14)+(top.ssid.length>14?"…":""):"hidden network")+(hits.length>1?" +"+(hits.length-1):"")};
+}
 const airtime=a=>{ // measured, if the router or the radio reports it
   if(a.util!=null)return {v:a.util,by:"reported by the router"};
   const s=S.survey[String(Math.round(a.freq))];
@@ -574,7 +697,7 @@ async function call(path,post){
   if(!r.ok)throw Error(r.status);
   return r.json();
 }
-function useDemo(){demo=true;loaded=true;S=demoState();link={dbm:-47,bssid:S.aps[0].bssid,freq:5180};rebuild()}
+function useDemo(){demo=true;loaded=true;S=demoState();link={dbm:-47,bssid:S.aps[0].bssid,freq:5180};lag={ms:4.2,got:5,sent:5};rebuild()}
 let stateKey="",misses=0;
 async function pollState(){
   if(!demo)try{
@@ -597,10 +720,18 @@ async function pollLink(){
   }catch(e){}
   setTimeout(pollLink,700);
 }
+async function pollLag(){
+  if(!demo&&loaded&&mode==="map")try{
+    const n=await call("api/lag");
+    if(!lag||n.seq!==lag.seq){lag=n;lag.fresh=true;dirty=true}
+  }catch(e){}
+  setTimeout(pollLag,400);
+}
 async function act(id){
   notice="";
   if(id==="mode")mode=mode==="map"?"spectrum":"map";
   if(id==="clear")tiles.clear();
+  if(id==="metric")metric=metric==="lag"?"signal":"lag";
   if(id==="room")dimStep=(dimStep+1)%3;
   if(id==="centre")wantCentre=true;
   if(id==="exit"&&xr)xr.end();
@@ -704,6 +835,14 @@ function buildRing(){
     let x=-(w[0]+w[1]+w[2]+2*gap)/2;
     [name,tag,cnt].forEach((l,i)=>{const at=mid+(x+w[i]/2)/R;ringText.add(l,pol(R,at,y0+1.76),tangent(at),[0,1,0],h);x+=w[i]+gap});
   }
+  const pc=pcLink();
+  if(!pc.off){ // PC link: a white bracket spanning its channels
+    const p=bearing(pc.b,Math.max(pc.b.lo,pc.lo)),q=bearing(pc.b,Math.min(pc.b.hi,pc.hi)),N=16,c=rgba(WHITE,1),bg=rgba(hex("#22364e"),1);
+    for(let i=0;i<N;i++){const u=p+(q-p)*i/N,v=p+(q-p)*(i+1)/N;wall(u,v,y0,y0+1.42,bg,R+.01);wall(u,v,y0+1.405,y0+1.42,c,R)}
+    wall(p-.0025,p+.0025,y0,y0+1.42,c,R);wall(q-.0025,q+.0025,y0,y0+1.42,c,R);
+    const l=label("PC link","#0b111a","#ffffff"),mid=(p+q)/2;ringText.add(l,pol(R-.02,mid,y0+1.49),tangent(mid),[0,1,0],.115);
+    taken.push({a:mid,w:.115*l.r/R/2,y:y0+1.49});
+  }
   const spanOf=a=>a.width/2+Math.min(a.width*.14,6);
   const outline=(a,r,col,lw)=>{const b=bandOf(a.freq),lo=Math.max(b.lo,a.centre-spanOf(a)),hi=Math.min(b.hi,a.centre+spanOf(a)),H=topOf(a),N=36,c=rgba(col,1),P=[];
     for(let j=0;j<=N;j++){const f=lo+(hi-lo)*j/N;P.push([bearing(b,f),y0+profile(a,f)*H])}
@@ -745,22 +884,33 @@ function buildFloor(){
 
 /* ---------- room map: half-metre floor tiles of your own signal ---------- */
 const CELL=.5,sigColor=d=>ramp(1-quality(d)*1.05);
-function sample(x,z,d){
-  const i=Math.round(x/CELL),j=Math.round(z/CELL),k=i+","+j,t=tiles.get(k);
-  if(!t)tiles.set(k,{i,j,d,n:1});else{t.n=Math.min(t.n+1,12);t.d+=(d-t.d)/t.n}
-  dirty=true;
+const lagColor=ms=>ramp(Math.log(Math.max(ms,3)/3)/Math.log(20)); // 3 ms blue, 60 ms red
+const median=a=>{const s=[...a].sort((x,y)=>x-y),m=s.length>>1;return s.length%2?s[m]:(s[m-1]+s[m])/2};
+function tileAt(x,z){
+  const i=Math.round(x/CELL),j=Math.round(z/CELL),k=i+","+j;let t=tiles.get(k);
+  if(!t)tiles.set(k,t={i,j,d:null,n:0,lags:[],got:0,sent:0});
+  return t;
+}
+function sampleSignal(x,z,d){const t=tileAt(x,z);t.n=Math.min(t.n+1,12);t.d=t.d==null?d:t.d+(d-t.d)/t.n;dirty=true}
+function sampleLag(x,z,l){const t=tileAt(x,z);t.got+=l.got;t.sent+=l.sent;if(l.ms!=null){t.lags.push(l.ms);if(t.lags.length>9)t.lags.shift()}dirty=true}
+function tileLook(t){
+  if(metric==="signal")return t.d==null?null:{c:sigColor(t.d),s:String(Math.round(t.d))};
+  if(!t.sent)return null;
+  if(!t.lags.length)return {c:ramp(1),s:"lost"};
+  const ms=median(t.lags);return {c:t.got/t.sent<.8?ramp(1):lagColor(ms),s:ms<10?ms.toFixed(1):String(Math.round(ms))};
 }
 function buildTiles(){
   const g=CELL/2-.02;
   for(const t of tiles.values()){
-    const x=t.i*CELL,z=t.j*CELL,c=rgba(sigColor(t.d),.96);
+    const k=tileLook(t)||{c:hex("#33475c"),s:"?"},x=t.i*CELL,z=t.j*CELL,c=rgba(k.c,.96);
     tileMesh.quad([x-g,.012,z+g],[x+g,.012,z+g],[x+g,.012,z-g],[x-g,.012,z-g],c,c,c,c);
     const a=ring.yaw,rt=[Math.cos(a),0,-Math.sin(a)],up=[-Math.sin(a),0,-Math.cos(a)];
-    tileText.add(label(String(Math.round(t.d)),"#ffffff","#0b111a"),[x,.02,z],rt,up,.16);
+    tileText.add(label(k.s,"#ffffff","#0b111a"),[x,.02,z],rt,up,.16);
   }
   tileMesh.up();tileText.up();
 }
-function demoWalk(){for(let i=-4;i<=4;i++)for(let j=-6;j<=1;j++)if((i+j*3)%7&&!(i>2&&j<-4))tiles.set(i+","+j,{i,j,n:1,d:-44-Math.hypot(i+4,j+6)*4.4-(i>1?6:0)})}
+function demoWalk(){for(let i=-4;i<=4;i++)for(let j=-6;j<=1;j++)if((i+j*3)%7&&!(i>2&&j<-4)){
+  const d=-44-Math.hypot(i+4,j+6)*4.4-(i>1?6:0);tiles.set(i+","+j,{i,j,n:1,d,lags:[2.6+Math.max(0,-d-52)**1.5*.2+((i*5+j*3)&3)],got:5,sent:5})}}
 
 /* ---------- control desk ---------- */
 const DW=1200,DH=830,dw=1.05,dh=dw*DH/DW,dc=document.createElement("canvas"),dx=dc.getContext("2d");dc.width=DW;dc.height=DH;
@@ -777,13 +927,21 @@ function buildDesk(){
   if(S.error&&!S.aps.length){text("Can't scan for Wi-Fi",48,90,44,"#eaf1f7",600);wrap(S.error,48,150,32,1100,dim)}
   else if(!loaded||(!S.aps.length&&S.scanning))text("Scanning for networks. This takes up to 15 seconds.",48,90,34);
   else if(mode==="map"){
-    text("Room map",48,84,44,"#eaf1f7",600);
-    const d=link&&link.dbm;
-    text(d!=null?d+" dBm":"Not connected",48,190,84,d!=null?css(mix(sigColor(d),WHITE,.4)):dim,600);
-    if(d!=null)text(d>-55?"Excellent here":d>-65?"Good here":d>-73?"Weak here: expect slower speeds":"Poor here: expect drop-outs",48,246,34);
-    wrap("Walk around slowly. Each floor tile shows the signal of your own network at that spot.",48,340,32,620,dim);
-    text("Tiles mapped: "+tiles.size,48,470,32);
-    ["Strong","","","","Weak"].forEach((t,i)=>{const v=-40-i*11;dx.fillStyle=css(sigColor(v));dx.fillRect(760+i*78,150,74,60);text(String(v),776+i*78,250,26,dim);if(t)text(t,762+i*78,134,28)});
+    text("Room map",48,84,44,"#ffffff",600);
+    const d=link&&link.dbm,L=metric==="lag",lit=c=>css(mix(c,WHITE,.4));
+    if(L){
+      const bad=lag&&lag.error,ms=lag&&lag.ms,lost=lag&&lag.sent&&!lag.got;
+      text(bad?"No lag reading":lost?"No reply":ms!=null?(ms<10?ms.toFixed(1):Math.round(ms))+" ms":"Measuring…",48,190,84,ms!=null?lit(lagColor(ms)):"#ffffff",600,680);
+      text(bad?lag.error:lost?"The router didn't answer here":ms==null?"":ms<8?"Excellent here":ms<20?"Good here":ms<40?"Slow here: you may notice it when streaming":"Poor here: expect stutter",48,246,34,"#eaf1f7",400,690);
+    }else{
+      text(d!=null?d+" dBm":"Not connected",48,190,84,d!=null?lit(sigColor(d)):dim,600);
+      if(d!=null)text(d>-55?"Excellent here":d>-65?"Good here":d>-73?"Weak here: expect slower speeds":"Poor here: expect drop-outs",48,246,34);
+    }
+    wrap(L?"Lag is the time to your router and back. Stand still for two seconds on each spot. Signal is recorded too.":"Walk around slowly. Each floor tile shows the signal of your own network at that spot. Lag is recorded too.",48,336,32,620,dim);
+    text("Tiles mapped: "+tiles.size,48,486,32);
+    (L?[3,8,16,32,60]:[-40,-51,-62,-73,-84]).forEach((v,i)=>{dx.fillStyle=css(L?lagColor(v):sigColor(v));dx.fillRect(760+i*78,150,74,60);text(L&&i===4?"60+":String(v),776+i*78,250,28,dim)});
+    text(L?"Fast":"Strong",762,134,30);dx.textAlign="right";text(L?"Slow":"Weak",1148,134,30);dx.textAlign="left";
+    text(L?"milliseconds":"dBm",762,290,28,dim);
   }else{
     if(a){
       text(a.ssid||"Hidden network",48,82,44,a===me?"#5ef0c0":"#ffffff",600,500);
@@ -794,17 +952,17 @@ function buildDesk(){
       if(air)text(air.by[0].toUpperCase()+air.by.slice(1),48,480,26,dim);
     }else{text("Not connected to Wi-Fi",48,82,40,"#eaf1f7",600);wrap("Point at a hump to see its details.",48,140,32,480,dim)}
     dx.fillStyle="#2a3c50";dx.fillRect(584,48,2,440);
-    [BANDS[1],BANDS[0],BANDS[2]].forEach((b,i)=>{
-      const v=advise(b),y=84+i*152;
-      dx.fillStyle=v.n?css(ramp(v.l)):"#2a3c50";dx.beginPath();dx.roundRect(624,y-34,16,104,8);dx.fill();
-      text(b.name,664,y,40,"#ffffff",600);text(v.n?verdict(v.l)+" ("+pct(v.l)+")":"Empty",850,y,36,"#ffffff",600);
-      text(v.text,664,y+48,34,dim,400,500);
-    });
+    const pc=pcLink(),row=(i,name,l,head,sub)=>{const y=82+i*114;
+      dx.fillStyle=l==null?"#2a3c50":css(ramp(l));dx.beginPath();dx.roundRect(624,y-32,16,88,8);dx.fill();
+      text(name,664,y,38,"#ffffff",600);text(head,850,y,34,"#ffffff",600);text(sub,664,y+44,31,dim,400,492)};
+    const say=l=>verdict(l)+" ("+pct(l)+")";
+    [BANDS[1],BANDS[0],BANDS[2]].forEach((b,i)=>{const v=advise(b);row(i,b.name,v.n?v.l:null,v.n?say(v.l):"Empty",v.text)});
+    row(3,"PC link",pc.off?null:pc.l,pc.off?"":say(pc.l),pc.text);
   }
   // buttons
   const L=[["mode",mode==="map"?"Networks":"Room map"]];
-  if(mode==="map")L.push(["clear","Clear map"]);else if(!demo)L.push(["scan",S.scanning?"Scanning…":"Scan now"]);
-  if(!demo)L.push(["pause",S.paused?"Resume scans":"Pause scans"]);
+  if(mode==="map")L.push(["metric",metric==="lag"?"Show signal":"Show lag"],["clear","Clear map"]);else if(!demo)L.push(["scan",S.scanning?"Scanning…":"Scan now"]);
+  if(!demo&&mode!=="map")L.push(["pause",S.paused?"Resume scans":"Pause scans"]);
   if(xr&&see&&mode!=="map")L.push(["room",["Room: dimmed","Room: clear","Room: hidden"][dimStep]]);
   if(xr)L.push(["centre","Recentre"],["exit","Exit VR"]);
   if(S.error&&!S.aps.length&&!demo)L.push(["demo","Show an example"]);
@@ -812,7 +970,7 @@ function buildDesk(){
   buttons=L.map(([id,t],i)=>({id,x:48+i%per*(w+16),y:524+Math.floor(i/per)*110,w,h:96,t}));
   for(const k of buttons){dx.fillStyle=hotBtn===k.id?"#5ef0c0":"#2c435e";dx.beginPath();dx.roundRect(k.x,k.y,k.w,k.h,16);dx.fill();
     dx.textAlign="center";text(k.t,k.x+k.w/2,k.y+60,36,hotBtn===k.id?"#06231a":"#ffffff",600,k.w-16);dx.textAlign="left"}
-  const st=notice||(demo?"Example data, not your Wi-Fi":S.error&&S.aps.length?S.error:S.paused?"Scans paused. Signal strength stays live.":S.age==null?"":"Scans every 30 seconds");
+  const st=notice||(demo?"Example data, not your Wi-Fi":S.error&&S.aps.length?S.error:mode==="map"?"Wi-Fi scans wait while the room map is open":S.paused?"Scans paused. Signal strength stays live.":S.age==null?"":"Scans every 30 seconds");
   text(st,48,784,30,demo||S.error?"#f2b233":dim,400,1100);
   deskTex=texture(dc,deskTex);
 }
@@ -885,7 +1043,7 @@ addEventListener("keydown",e=>{const k={ArrowLeft:[-.1,0],ArrowRight:[.1,0],Arro
 
 /* ---------- headset ---------- */
 const msg=document.getElementById("msg"),bV=document.getElementById("vr"),bA=document.getElementById("ar");
-let space=null,see=false,lastSample=0;
+let space=null,see=false,lastSample=0,lagFrom=null;
 async function enter(kind){
   try{
     const s=await navigator.xr.requestSession(kind,{optionalFeatures:["local-floor","hand-tracking"]});
@@ -919,7 +1077,9 @@ function xrFrame(t,fr){
     const dy=Math.atan2(Math.sin(hy-desk.yaw),Math.cos(hy-desk.yaw)),far=Math.hypot(head[0]-desk.p[0],head[2]-desk.p[2]);
     if(far>.5||Math.abs(dy)>1.0)desk.go=true;
     if(desk.go){desk.p[0]+=(head[0]-desk.p[0])*.06;desk.p[2]+=(head[2]-desk.p[2])*.06;desk.yaw+=dy*.06;if(far<.05&&Math.abs(dy)<.08)desk.go=false}
-    if(link&&t-lastSample>700){lastSample=t;sample(head[0],head[2],link.dbm)}
+    if(link&&t-lastSample>700){lastSample=t;sampleSignal(head[0],head[2],link.dbm)}
+    if(lag&&lag.fresh){ // skip readings taken while moving to another spot
+      lag.fresh=false;if(!lag.error&&lag.sent&&lagFrom&&Math.hypot(head[0]-lagFrom[0],head[2]-lagFrom[2])<CELL)sampleLag(head[0],head[2],lag);lagFrom=head}
   }else if(desk.p[0]!==ring.p[0]||desk.p[2]!==ring.p[2]||desk.yaw!==ring.yaw)desk={p:[...ring.p],yaw:ring.yaw};
   const hits=[];
   for(const s of xr.inputSources){
@@ -945,7 +1105,7 @@ async function detect(){
   else msg.textContent="VR isn't available in this browser. It needs SteamOS 0.5 or newer and Chromium 157 or newer. You can still look around here.";
 }
 if(navigator.xr)navigator.xr.addEventListener("devicechange",detect);
-buildFloor();detect();pollState();pollLink();requestAnimationFrame(flatFrame);
+buildFloor();detect();pollState();pollLink();pollLag();requestAnimationFrame(flatFrame);
 </script>
 </body>
 </html>
