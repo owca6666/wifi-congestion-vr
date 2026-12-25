@@ -1,56 +1,111 @@
 # Wi-Fi Congestion VR
 
-See the Wi-Fi networks crowding the air around you, in VR on the Steam Frame. It runs on the headset itself, with no PC or Developer Mode.
+See the Wi-Fi around you in VR, map it across your room, and find out why your PC streaming stutters. A free, open-source app for the Steam Frame that runs on the headset itself, with no PC or Developer Mode needed.
 
-![Networks shown as humps on a ring, with a control desk below](docs/spectrum.png)
+![Wi-Fi networks shown as solid shapes on a panel around you, with a colour strip showing how crowded each channel is](docs/networks.png)
 
-*Screenshots use made-up networks.*
+*All screenshots use made-up networks.*
+
+**[Install](#install)** · **[What it does](#what-it-does)** · **[The menu](#the-menu)** · **[Limits](#limits)** · **[Privacy](#privacy)** · **[Troubleshooting](#troubleshooting)**
+
+## At a glance
+
+| | |
+| --- | --- |
+| **See** | Every nearby network on 2.4, 5 and 6 GHz, with its channel, width and signal |
+| **Fix** | Plain advice on what to change on your router and headset |
+| **Map** | Your signal and latency across the room, with the best spot to play marked |
+| **Compare** | Before and after you move your router or change its channel |
+| **Stream** | Whether other networks share your PC adapter's channel, and a quieter one to try |
+| **Diagnose** | The most likely cause of each stutter while streaming from your PC |
 
 ## Install
 
-You need SteamOS 0.5 or newer. In desktop mode on the Frame, open Konsole and run:
+You need a Steam Frame with SteamOS 0.5 or newer. In desktop mode, open Konsole and run:
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/owca6666/wifi-congestion-vr/main/install-wifi-congestion-vr.sh)
 ```
 
-Then open **Wi-Fi Congestion VR** from the application menu and press **Enter VR**.
+Then open **Wi-Fi Congestion VR** from the application menu and press **Enter VR**, or **Enter VR and see my room** to keep your real room in view. A short guide explains the basics the first time.
 
-The installer adds or updates Chromium (157 or newer) from Flathub if needed, installs the app into your home folder, and tries to add it to your Steam library. It doesn't use sudo. Run the same command again to update. The version you are running is shown at the bottom right of the control desk.
+The installer adds or updates Chromium (157 or newer) from Flathub if needed, installs the app into your home folder, and tries to add it to your Steam library. It doesn't use sudo.
 
-To remove the app:
+**To update,** close the app and run the same command again. The version you're running is shown at the bottom right of the menu.
+
+**To remove it:**
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/owca6666/wifi-congestion-vr/main/install-wifi-congestion-vr.sh) --uninstall
 ```
 
-## What you see
+## What it does
 
-- **Networks:** each network is a hump on a ring around you. Width is the channels it uses, height is signal strength. Your own network is green. The strip underneath runs from blue (quiet) to red (crowded). Point at a hump for its details.
-- **What should I fix?** Plain advice for your router and headset, most important first.
-- **Room map:** walk around, and floor tiles colour in with your own Wi-Fi signal and latency at each spot. The best spot to play is marked. Stand still for two seconds per spot for a good latency reading.
-- **Before and after:** save a map, move your router or change its channel, map the room again and press **Compare** to see which spots got better or worse. To line up a map from an earlier session, stand where you stood when you saved it, facing the same way.
-- **PC link:** checks whether other networks share the channels the headset uses to talk to its PC adapter, and compares the 6 GHz channels it could use. You make the change in the Frame's own settings (Settings > Remote Play > Wireless Streaming Adapter), because SteamOS has no documented way for an app to do it.
-- **Stutter recorder:** press **Start recording**, stream from your PC and leave the app open in the background. Afterwards it lists every stutter with its most likely cause: a Wi-Fi scan by the headset, weak signal, other networks on the channel, a download on the headset, a stuck video decoder, an overloaded headset, video lost to interference, or the PC sending less. **See each one** shows the readings behind each answer and what to try.
+### See the networks around you
 
-![Before and after: floor tiles show how much each spot changed](docs/compare.png)
+Each network is a shape on a ring around you. Wider shapes use more channels, and taller ones are stronger. Your own router is green on every band. The strip underneath runs from blue (quiet) to red (crowded), and each band is rated Clear, Light, Busy or Crowded.
+
+Point at any network for its channel, width and signal, plus how busy it is and how many devices it has, if its router reports them.
+
+### Get plain advice
+
+**What should I fix?** lists up to three things to change, most important first, such as moving your router to a quieter channel or switching the headset to 5 GHz.
+
+<img src="docs/what-to-fix.png" width="620" alt="A list of three suggestions, each with the problem and what to change">
+
+### Map your room
+
+Walk around, and the floor colours in with your own Wi-Fi signal and latency at each spot. The app marks the best place to play. Stand still for about two seconds per spot for a good latency reading.
+
+![Floor tiles coloured by signal strength, with the best spot marked](docs/room-map.png)
+
+### Compare before and after
+
+Save a map, move your router or change its channel, then map the room again. **Compare** shows which spots got better or worse, and by how much. It keeps your five newest maps.
+
+To compare with a map from an earlier session, stand where you stood when you saved it, facing the same way.
+
+![Green floor tiles got better, red ones got worse](docs/compare.png)
+
+### Check your PC streaming link
+
+**PC link** shows whether other networks share the channels your headset uses to talk to its PC adapter, and compares the 6 GHz channels it could use instead. You make the change in the Frame's own settings (Settings > Remote Play > Wireless Streaming Adapter), and the app shows the steps.
+
+### Find out why streaming stutters
+
+Press **Start recording**, stream from your PC and leave the app open in the background. When you come back, it lists each stutter with its most likely cause, the readings behind it and what to try.
+
+<img src="docs/stutter-cause.png" width="620" alt="One stutter on a timeline, with its likely cause and the readings behind it">
+
+| Cause it can find | What it points to |
+| --- | --- |
+| The headset was scanning for Wi-Fi | SteamOS doing its own background scan |
+| The signal dropped | Where the adapter is, or something in the way |
+| Other networks were using the channel | Neighbours, so try another PC channel |
+| The headset was downloading something | Updates or downloads running on the headset |
+| The headset's video decoder got stuck | A problem on the headset itself |
+| The headset was hot or overloaded | Heat, or other apps running |
+| Video data was lost on the way | Brief interference, even with good signal |
+| The PC sent less video | A loading screen, the game or the graphics card |
+
+The app's own Wi-Fi scans wait while a PC stream or a recording is running, so it stays out of the way.
 
 ## The menu
 
-- **Move it:** hold the trigger on the **Hold to move** bar, or hold the grip button while pointing at the menu. The thumbstick brings it nearer or further. **Recentre** puts it back.
-- **Room:** switches your real room between dimmed, clear and hidden. If you started without the room view, **See my room** turns it on. The room map starts undimmed so you can see where you walk.
-- **Smaller menu:** a wrist-sized version attached to your left controller. Move it with your right hand, the same way as the big one, and it stays where you put it on your hand.
-- **More:** hide network names for screenshots, turn the update check on or off, or see the quick guide again.
-
-![Floor tiles coloured by latency](docs/latency-map.png)
+- **Move it:** hold the trigger on the **Hold to move** bar, or hold the grip button while pointing at the menu. The thumbstick brings it nearer or further. It remembers its place, and **Recentre** puts it back.
+- **Smaller menu:** a wrist-sized version attached to your left controller. Move it with your right hand, the same way as the big one.
+- **Room:** in the room view, dims, clears or hides your real room behind the networks. In the room map it can be clear or dimmed, and starts clear so you can see where you walk. If you started without the room view, **See my room** turns it on.
+- **Scan now** and **Pause scans:** the app scans every 30 seconds unless you pause it.
+- **More:** hide network names before you share a screenshot, turn the update check on or off, or replay the guide.
 
 ## Limits
 
-- The headset can't tell where a signal comes from. A hump's position shows its channel, not where the router is.
+- The app shows problems and suggests changes. It doesn't change your router or headset settings for you.
+- The headset can't tell where a signal comes from. A network's position shows its channel, not where the router is.
 - Congestion scores are estimates from channel overlap, signal strength and reported load. "Airtime in use" is a real reading, but not every router reports it.
 - Latency is the time to your router and back. It doesn't cover your internet connection or the direct link to a PC adapter. The headset's Wi-Fi power saving can add a few milliseconds.
 - The stutter recorder works from the headset's side: its streaming log, plus signal, channel use and load. It gives the most likely cause, not proof. It can tell that the PC sent less video, but not why.
-- Wi-Fi scans can interrupt streaming from a PC. The app scans every 30 seconds while open, but waits by itself while a stream is running. SteamOS also scans on its own, and the app can't stop that. Scans wait by themselves while the room map is open or a recording is running.
+- Wi-Fi scans can interrupt streaming from a PC. The app's own scans wait while a stream or recording is running, or the room map is open. SteamOS also scans on its own, and the app can't stop that.
 
 ## Privacy
 
@@ -62,7 +117,8 @@ The update check is off unless you turn it on. It downloads one version number f
 
 - **No Enter VR button:** check for SteamOS 0.5 or newer and Chromium 157 or newer.
 - **No networks:** run `python3 ~/.local/share/wifi-congestion-vr/server.py --check` to see the error. It also shows whether the PC link, latency test and streaming log work.
-- **Anything else:** the log is `~/.local/share/wifi-congestion-vr/log.txt`. It doesn't list networks, but `--check` does, so remove names you'd rather not share.
+- **Stutter causes look vague:** `--check` should say `Streaming log: found`. Without that log, the recorder has less to go on.
+- **Anything else:** the log is `~/.local/share/wifi-congestion-vr/log.txt`. It doesn't list networks, but `--check` does, so remove names you'd rather not share. Then [open an issue](https://github.com/owca6666/wifi-congestion-vr/issues).
 
 ## Development
 
@@ -77,4 +133,4 @@ Open `src/index.html` directly in a browser for a preview with example data.
 
 ## Licence
 
-[MIT](LICENSE)
+[MIT](LICENSE). This is an unofficial app, not affiliated with Valve.
