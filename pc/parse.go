@@ -374,7 +374,6 @@ func finish(in *Session, loads []Load) *Session {
 		}
 		return &w
 	}
-	total := map[string]int{}
 	s.Frames, s.Bad = 0, 0
 	for i := range s.Windows {
 		w := &s.Windows[i]
@@ -384,14 +383,37 @@ func finish(in *Session, loads []Load) *Session {
 		}
 		s.Frames += w.Frames
 		s.Bad += w.Bad
-		for g, n := range w.By {
-			total[g] += n
-		}
 	}
 	for i := range s.Hiccups {
 		h := &s.Hiccups[i]
 		h.PC = near(h.T-2, h.T+2)
-		if h.Ms >= feltMs(s.Hz) || h.Kind == "lost" || h.Kind == "reset" {
+	}
+	if s.Hiccups == nil {
+		s.Hiccups = []Hiccup{}
+	}
+	score(&s)
+	return &s
+}
+
+// Shorter pauses than this are mostly hidden by the headset, which redraws the last picture.
+const feltMs = 50
+
+// A 15-second stretch with this share of bad frames is rough enough to point out.
+const roughPct = 3
+
+// score judges a session from its readings. It also runs on saved sessions, so they follow the same rules.
+func score(s *Session) {
+	total := map[string]int{}
+	for _, w := range s.Windows {
+		if !w.Start {
+			for g, n := range w.By {
+				total[g] += n
+			}
+		}
+	}
+	s.Felt = 0
+	for _, h := range s.Hiccups {
+		if h.Ms >= feltMs || h.Kind == "lost" || h.Kind == "reset" {
 			s.Felt++
 		}
 	}
@@ -402,19 +424,7 @@ func finish(in *Session, loads []Load) *Session {
 		}
 	}
 	sort.SliceStable(s.Causes, func(i, j int) bool { return s.Causes[i].N > s.Causes[j].N })
-	if s.Hiccups == nil {
-		s.Hiccups = []Hiccup{}
-	}
-	judge(&s)
-	return &s
-}
-
-// A pause of about three frames is where most people start to notice.
-func feltMs(hz float64) float64 {
-	if hz < 60 {
-		hz = 90
-	}
-	return 3000 / hz
+	judge(s)
 }
 
 func badPct(s *Session) float64 {
@@ -432,25 +442,38 @@ func per10(s *Session) float64 {
 }
 
 func judge(s *Session) {
-	pct, rate := badPct(s), per10(s)
+	pct, felt, rough, lost := badPct(s), float64(s.Felt), 0.0, false
+	for _, w := range s.Windows {
+		if !w.Start && w.Frames > 0 && 100*float64(w.Bad)/float64(w.Frames) >= roughPct {
+			rough++
+		}
+	}
+	for _, h := range s.Hiccups {
+		lost = lost || h.Kind == "lost"
+	}
+	// Every wireless stream drops a few frames, and loading a game always costs some. Allow for that.
 	switch {
 	case s.Frames == 0:
 		s.Verdict = "waiting"
-	case pct < 0.5 && rate < 5:
+	case pct < 1 && felt <= math.Max(1, s.Secs/300) && rough <= math.Max(1, s.Secs/600) && !lost:
 		s.Verdict = "smooth"
-	case pct < 1.5 && rate < 15:
+	case pct < 2.5 && felt <= math.Max(3, s.Secs/60):
 		s.Verdict = "minor"
-	case pct < 4 && rate < 40:
+	case pct < 6 && felt <= math.Max(8, s.Secs/20):
 		s.Verdict = "noticeable"
 	default:
 		s.Verdict = "rough"
 	}
 	s.Advice = []Advice{}
-	if s.Frames == 0 {
-		return
+	if s.Frames == 0 || s.Verdict == "smooth" {
+		return // nothing worth changing
+	}
+	limit := 3
+	if s.Verdict == "minor" {
+		limit = 1
 	}
 	add := func(t, h string) {
-		if len(s.Advice) < 3 {
+		if len(s.Advice) < limit {
 			s.Advice = append(s.Advice, Advice{t, h})
 		}
 	}
@@ -461,19 +484,19 @@ func judge(s *Session) {
 	most := func(g string) bool { return n[g] >= 5 && float64(n[g]) >= 0.25*float64(s.Bad) }
 	network := 0
 	for _, h := range s.Hiccups {
-		if h.Kind == "hiccup" || h.Kind == "lost" {
+		if (h.Kind == "hiccup" && h.Ms >= feltMs) || h.Kind == "lost" {
 			network++
 		}
 	}
-	wifi := most("wifi") || float64(network) >= math.Max(3, s.Secs/60)
-	busy := func(get func(Load) float64, limit float64) bool { // was the PC short of this while the game ran late?
+	wifi := most("wifi") || float64(network) >= math.Max(2, s.Secs/300)
+	busy := func(get func(Load) float64, full float64) bool { // was the PC short of this while the game ran late?
 		hits, seen := 0, 0
 		for _, w := range s.Windows {
 			if w.Start || w.PC == nil || (w.By["game"] == 0 && w.By["gpu"] == 0) {
 				continue
 			}
 			seen++
-			if get(*w.PC) >= limit {
+			if get(*w.PC) >= full {
 				hits++
 			}
 		}

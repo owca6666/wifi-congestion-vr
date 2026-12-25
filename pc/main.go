@@ -26,7 +26,7 @@ import (
 
 const (
 	appName = "Wi-Fi Congestion for PC"
-	version = "1.0"
+	version = "1.1"
 	port    = 47814
 	keep    = 30 // finished sessions to remember
 )
@@ -121,6 +121,9 @@ func (a *App) load() {
 	b, err := os.ReadFile(a.file())
 	if err == nil {
 		json.Unmarshal(b, &a.saved)
+		for _, s := range a.saved {
+			score(s)
+		}
 	}
 }
 
@@ -311,12 +314,7 @@ func (a *App) state(pick string) any {
 		}
 	}
 	return map[string]any{"app": appName, "version": version, "log": a.path != "", "streaming": a.streaming(),
-		"sessions": items, "session": cur, "feltMs": func() float64 {
-			if cur != nil {
-				return math.Round(feltMs(cur.Hz))
-			}
-			return 25
-		}()}
+		"sessions": items, "session": cur, "feltMs": feltMs, "roughPct": roughPct}
 }
 
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {

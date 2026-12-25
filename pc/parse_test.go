@@ -59,7 +59,7 @@ func TestRealLog(t *testing.T) {
 		t.Log(h.T, h.Ms, h.Kind)
 	}
 	t.Log(s.Advice)
-	if len(s.Windows) != 15 || s.Bad != 99 || len(s.Hiccups) != 12 || s.Live || s.Auto != 0 || s.Links != 2 {
+	if len(s.Windows) != 15 || s.Bad != 99 || len(s.Hiccups) != 12 || s.Live || s.Auto != 0 || s.Links != 2 || s.Verdict != "smooth" || len(s.Advice) != 0 {
 		t.Fatal("unexpected totals", len(s.Windows), s.Bad, len(s.Hiccups))
 	}
 }
@@ -83,7 +83,7 @@ func TestHiccups(t *testing.T) {
 		at(2, "Bad link event: d=9 ms 350.0 mbit/s -> 350.0 mbit/s, ping 1.9 ms, holdoff 1, auto 0") +
 		at(118, "THROTTLE EVENT: 300614") + at(120, "Connection inactive at 120.0")
 	s := finish(parse(x).Sessions[0], nil)
-	if len(s.Hiccups) != 1 || s.Hiccups[0].Ms != 44.1 || s.Felt != 1 || s.Auto != 0 {
+	if len(s.Hiccups) != 1 || s.Hiccups[0].Ms != 44.1 || s.Felt != 0 || s.Auto != 0 {
 		t.Fatalf("%+v felt %d", s.Hiccups, s.Felt)
 	}
 	// the longer format, a bitrate that adapts, and Linux's prefix
@@ -109,7 +109,7 @@ func TestReconnect(t *testing.T) {
 
 func TestLoadAdvice(t *testing.T) {
 	x := strings.Replace(session(60), at(45, "[ProblemAttribution] 1800 frames, outcomes:"),
-		at(45, "[ProblemAttribution] 1800 frames, outcomes: DisplayedLate 40")+at(45, "[ProblemAttribution]   DisplayedLate (40) with: AppSlow 40"), 1)
+		at(45, "[ProblemAttribution] 1800 frames, outcomes: DisplayedLate 400")+at(45, "[ProblemAttribution]   DisplayedLate (400) with: AppSlow 400"), 1)
 	for want, l := range map[string]Load{"memory is full": {VRAM: 99, GPU: 99}, "graphics card can't": {GPU: 99, VRAM: 50}, "processor": {CPU: 96, GPU: 40}, "short of memory": {RAM: 97}, "ran late": {CPU: 20, GPU: 60}} {
 		l.at = base.Add(40 * time.Second)
 		s := finish(parse(x).Sessions[0], []Load{l})
@@ -123,5 +123,40 @@ func TestJunk(t *testing.T) {
 	p := parse("\n\x00\xff garbage\nFri Dec 25 2026 [Info] - x\n" + at(5, "Bad link event: d=1") + at(6, "[ProblemAttribution] 10 frames"))
 	if len(p.Sessions) != 0 {
 		t.Fatal("made a session out of nothing")
+	}
+}
+
+// It must be able to say all is well, and still speak up when it isn't.
+func TestVerdicts(t *testing.T) {
+	win := func(x string, sec, bad int, with string) string {
+		return strings.Replace(x, at(float64(sec), "[ProblemAttribution] 1800 frames, outcomes:"), at(float64(sec), fmt.Sprintf("[ProblemAttribution] 1800 frames, outcomes: NotDisplayed %d", bad))+
+			at(float64(sec), fmt.Sprintf("[ProblemAttribution]   NotDisplayed (%d) with: %s %d", bad, with, bad)), 1)
+	}
+	pauses := func(n int, ms float64) (x string) {
+		for i := 0; i < n; i++ {
+			x += at(20+float64(i)*1140/float64(n), fmt.Sprintf("Bad link event: d=%.1f ms 200.0 mbit/s -> 150.0 mbit/s, ping 3 ms, holdoff 1, auto 1", ms))
+		}
+		return
+	}
+	clean := session(1200)
+	every := func(bad int) string {
+		x := clean
+		for s := 30; s <= 1200; s += 15 {
+			x = win(x, s, bad, "NetworkSlow")
+		}
+		return x
+	}
+	for _, c := range []struct {
+		name, log, want string
+		advice          int
+	}{
+		{"perfect", clean, "smooth", 0}, {"many tiny hiccups", clean + pauses(60, 20), "smooth", 0}, {"one loading screen", win(clean, 300, 200, "AppSlow"), "smooth", 0},
+		{"half a percent throughout", every(9), "smooth", 0}, {"a pause every 2 min", clean + pauses(10, 90), "minor", 1}, {"1.7% throughout", every(30), "minor", 1},
+		{"a pause every 30 s", clean + pauses(40, 90), "noticeable", 1}, {"4% throughout", every(72), "noticeable", 1}, {"a pause every 10 s", clean + pauses(120, 90), "rough", 1}, {"10% throughout", every(180), "rough", 1},
+	} {
+		s := finish(parse(c.log + at(1210, "Connection inactive at 1210")).Sessions[0], nil)
+		if s.Verdict != c.want || len(s.Advice) < c.advice || (c.advice == 0 && len(s.Advice) > 0) {
+			t.Errorf("%s: %s, %d tips, %.2f%% bad, %d felt", c.name, s.Verdict, len(s.Advice), badPct(s), s.Felt)
+		}
 	}
 }
