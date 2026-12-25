@@ -120,7 +120,8 @@ var (
 		}
 		var buf [256]uint16
 		windowText.Call(h, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-		if strings.Contains(syscall.UTF16ToString(buf[:]), appName) {
+		// A normal browser adds its own name after the title. Other windows may mention the app further in.
+		if strings.HasPrefix(syscall.UTF16ToString(buf[:]), appName) {
 			windowFound = true
 			return 0
 		}
