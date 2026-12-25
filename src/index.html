@@ -189,7 +189,7 @@ async function pollState(){
     S=await call("api/state");misses=0;
     if(S.age!=null||S.error)loaded=true;
     if(S.version)document.title="Wi-Fi Congestion VR "+S.version;
-    const key=JSON.stringify([S.aps,S.error,S.paused,S.scanning,S.update,S.recording]);
+    const key=JSON.stringify([S.aps,S.error,S.paused,S.scanning,S.streaming,S.update,S.recording]);
     if(key!==stateKey){stateKey=key;rebuild()}
   }catch(e){
     if(!loaded&&!misses&&location.protocol==="file:")useDemo();
@@ -695,7 +695,7 @@ function buildDesk(){
   dx.restore();
   buttonRow(xr?[["room",!see?"See my room":mode==="map"?["Room clear","Room dimmed"][mapDim]:["Room dimmed","Room clear","Room hidden"][dimStep]],["small","Smaller menu"],["centre","Recentre"],["exit","Exit VR"]].filter(k=>k[0]!=="room"||see||arOK)
     :[["names",hideNames?"Show names":"Hide names"],["tour","Show guide"]],742);
-  const st=notice||(demo?"Example data, not your Wi-Fi":S.error&&S.aps.length?S.error:u.new?"Version "+u.new+" is available. See More.":S.recording?"Recording streaming quality. Wi-Fi scans wait.":mode==="map"?"Wi-Fi scans wait while the room map is open":S.paused?"Scans paused. Signal strength stays live.":S.age==null?"":"Scans every 30 seconds");
+  const st=notice||(demo?"Example data, not your Wi-Fi":S.error&&S.aps.length?S.error:u.new?"Version "+u.new+" is available. See More.":S.recording?"Recording streaming quality. Wi-Fi scans wait.":mode==="map"?"Wi-Fi scans wait while the room map is open":S.paused?"Scans paused. Signal strength stays live.":S.streaming==="pc"?"PC stream running, so Wi-Fi scans wait":S.streaming?"Busy download or stream, so Wi-Fi scans wait":S.age==null?"":"Scans every 30 seconds");
   text(st,48,874,30,!notice&&(demo||S.error||u.new)?"#f2b233":dim,400,840);
   if(S.version){dx.textAlign="right";text("Version "+S.version,DW-48,874,30,dim);dx.textAlign="left"}
   deskTex=texture(dc,deskTex);

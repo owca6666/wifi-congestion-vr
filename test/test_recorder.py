@@ -85,4 +85,50 @@ s.LOG_FILES = (path + ".none",)
 w = s.StreamLog()
 s.run = lambda *a, **k: (0, "%.6f frame vrlink[9]: - Aborting: too many packets were missing\n" % (time.time() + .01), "")
 ck("falls back to the journal", [k for _, k in w.poll()] == ["abort"] and w.source == "journal")
+
+
+def feed(kind, rates):
+    w, total, out = s.StreamWatch(), 0, []
+    for t, mbit in enumerate(rates):
+        total += mbit * 1e6 / 8
+        out.append(w.check({"pc": "a" if kind == "pc" else None, "home": "b" if kind == "home" else None}, t, lambda d: total))
+    return out
+
+
+got = feed("pc", [0] * 5 + [100] * 20 + [0] * 60)
+ck("notices a PC stream within 3 s", got[4] is None and got[7] == "pc", got)
+ck("waits through a short pause, then lets go", got[45] == "pc" and got[60] is None, got)
+ck("ignores one burst", not any(feed("pc", [0] * 5 + [80] + [0] * 20)))
+ck("ignores light home traffic", not any(feed("home", [5] * 60)))
+ck("notices heavy home traffic", feed("home", [40] * 20)[-1] == "home")
+
+# the scanning loop itself, with time sped up
+import threading
+s.SCAN_EVERY, s.StreamWatch.HOLD = 1, 3
+for busy, name in ((True, "open during a stream: one look at known networks, no scans"), (False, "no stream: scans as usual")):
+    sc, calls, base = s.Scanner(), [], time.monotonic()
+    sc.pc_link = lambda: {"iface": "wlanap"}
+    sc.interface = lambda: "wlan0"
+
+    def scan(fresh=True):
+        calls.append(fresh)
+        sc.last_scan = time.monotonic()
+    sc.scan = scan
+    s.Recorder._bytes = staticmethod(lambda d: int((time.monotonic() - base) * (15e6 if busy and d == "wlanap" else 1e3)))
+    threading.Thread(target=sc.loop, daemon=True).start()
+    for _ in range(100):
+        sc.last_client = time.monotonic()
+        time.sleep(0.1)
+    ck(name, calls == [False] if busy else len(calls) >= 3 and all(calls), calls)
+    if busy:
+        sc.want = True
+        sc.wake.set()
+        time.sleep(1.5)
+        ck("Scan now still works", calls == [False, True], calls)
+        busy = False
+        for _ in range(80):
+            sc.last_client = time.monotonic()
+            time.sleep(0.1)
+        ck("scans again after the stream", len(calls) > 2 and all(calls[1:]), calls)
+    sc.last_client = -1e9
 sys.exit(bool(bad))

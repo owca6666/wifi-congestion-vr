@@ -50,7 +50,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/owca6666/wifi-congestion-vr/
 - Congestion scores are estimates from channel overlap, signal strength and reported load. "Airtime in use" is a real reading, but not every router reports it.
 - Latency is the time to your router and back. It doesn't cover your internet connection or the direct link to a PC adapter. The headset's Wi-Fi power saving can add a few milliseconds.
 - The stutter recorder works from the headset's side: its streaming log, plus signal, channel use and load. It gives the most likely cause, not proof. It can tell that the PC sent less video, but not why.
-- Wi-Fi scans can interrupt streaming from a PC. The app scans every 30 seconds while open, so press **Pause scans** or close it when streaming. Scans wait by themselves while the room map is open or a recording is running.
+- Wi-Fi scans can interrupt streaming from a PC. The app scans every 30 seconds while open, but waits by itself while a stream is running. SteamOS also scans on its own, and the app can't stop that. Scans wait by themselves while the room map is open or a recording is running.
 
 ## Privacy
 

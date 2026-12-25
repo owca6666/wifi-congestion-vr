@@ -64,7 +64,7 @@ optional update check, which downloads a version number from GitHub.
 import argparse, bisect, glob, json, os, re, shutil, socket, statistics, subprocess, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.6"
+VERSION = "1.6.1"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
@@ -748,6 +748,30 @@ class Recorder:
                     secs=round(rows[-1][0]) if rows else 0)
 
 
+class StreamWatch:
+    """Notices a running stream from the amount of data coming in, so scans can stay out of its way."""
+    HOLD = 30               # keep waiting this long after it stops: a loading screen can look like the end
+    RULES = {"pc": (10, 2), "home": (15, 5)}    # Mbit/s, and for how many checks in a row
+
+    def __init__(self):
+        self.was, self.count, self.until = {}, {}, {}
+
+    def check(self, devices, now, read=None):
+        """devices: {"pc": interface or None, "home": interface or None}. Returns "pc", "home" or None."""
+        for kind, dev in devices.items():
+            total = (read or Recorder._bytes)(dev) if dev else None
+            old, self.was[kind] = self.was.get(kind), (dev, now, total)
+            if total is None or not old or old[0] != dev or old[2] is None or total < old[2] or now <= old[1]:
+                self.count[kind] = 0
+                continue
+            limit, needed = self.RULES[kind]
+            fast = (total - old[2]) * 8 / 1e6 / (now - old[1]) >= limit
+            self.count[kind] = self.count.get(kind, 0) + 1 if fast else 0
+            if self.count[kind] >= needed:
+                self.until[kind] = now + self.HOLD
+        return next((k for k in ("pc", "home") if self.until.get(k, 0) > now), None)
+
+
 class Scanner:
     def __init__(self):
         self.lock = threading.Lock()
@@ -762,6 +786,7 @@ class Scanner:
         self.lag = {"seq": 0, "ms": None, "got": 0, "sent": 0, "error": None}
         self.heard = {}         # method -> it has worked at least once
         self.updates = self.recorder = None
+        self.stream, self.streaming, self.devices, self.looked = StreamWatch(), None, {}, None
 
     def interface(self):
         code, out, err = run(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device"])
@@ -775,10 +800,10 @@ class Scanner:
         rows.sort(key=lambda r: (r[0] == "wlanap", not r[2].startswith("connected"), r[0]))
         return rows[0][0]
 
-    def scan(self):
+    def scan(self, fresh=True):
         dev = self.interface()
         base = "IN-USE,SSID,BSSID,FREQ,SIGNAL,SECURITY"
-        tail = ["device", "wifi", "list", "ifname", dev, "--rescan", "yes"]
+        tail = ["device", "wifi", "list", "ifname", dev, "--rescan", "yes" if fresh else "no"]
         has_width = True
         code, out, err = run(["nmcli", "-t", "-f", base + ",BANDWIDTH"] + tail, 45)
         if code and "invalid field" in err.lower():
@@ -860,17 +885,35 @@ class Scanner:
                 out[f] = round(min(1, db / da), 3)
         return out
 
+    def look_for_stream(self, now):
+        if self.looked is None or (now - self.looked > 30 and None in self.devices.values()):
+            self.looked = now
+            pc = self.pc_link()
+            try:
+                home = self.state["iface"] or self.interface()
+            except RuntimeError:
+                home = None
+            self.devices = {"pc": pc["iface"] if pc else None, "home": home}
+        self.streaming = self.stream.check(self.devices, now)
+
     def loop(self):
         while True:
             now = time.monotonic()
+            if now - self.last_client < IDLE_AFTER and self.last_client:
+                self.look_for_stream(now)
             watched = now - self.last_client < IDLE_AFTER
             due = not self.last_try or now - self.last_try >= SCAN_EVERY
             # Hold routine scans while they would disturb a measurement.
             measuring = (now - self.last_lag < LAG_IDLE or (self.recorder and self.recorder.on)) and self.last_scan
-            if watched and (self.want or (due and not self.paused and not measuring)):
+            # Give a stream that is already running a moment to be noticed before the first scan.
+            settled = self.looked is not None and now - self.looked > 3 or self.last_try
+            if watched and (self.want or (due and settled and not self.paused and not measuring
+                                          and not (self.streaming and self.last_scan))):
+                # Opened during a stream: show what the headset already knows instead of scanning.
+                fresh = self.want or not self.streaming
                 self.want, self.scanning = False, True
                 try:
-                    self.scan()
+                    self.scan(fresh)
                 except Exception as e:
                     with self.lock:
                         self.state = dict(self.state, error=str(e))
@@ -882,7 +925,7 @@ class Scanner:
     def snapshot(self):
         with self.lock:
             s = dict(self.state)
-        s.update(paused=self.paused, scanning=self.scanning, version=VERSION,
+        s.update(paused=self.paused, scanning=self.scanning, streaming=self.streaming, version=VERSION,
                  age=round(time.monotonic() - self.last_scan) if self.last_scan else None)
         if self.updates:
             s["update"] = self.updates.info()
@@ -1250,7 +1293,7 @@ async function pollState(){
     S=await call("api/state");misses=0;
     if(S.age!=null||S.error)loaded=true;
     if(S.version)document.title="Wi-Fi Congestion VR "+S.version;
-    const key=JSON.stringify([S.aps,S.error,S.paused,S.scanning,S.update,S.recording]);
+    const key=JSON.stringify([S.aps,S.error,S.paused,S.scanning,S.streaming,S.update,S.recording]);
     if(key!==stateKey){stateKey=key;rebuild()}
   }catch(e){
     if(!loaded&&!misses&&location.protocol==="file:")useDemo();
@@ -1756,7 +1799,7 @@ function buildDesk(){
   dx.restore();
   buttonRow(xr?[["room",!see?"See my room":mode==="map"?["Room clear","Room dimmed"][mapDim]:["Room dimmed","Room clear","Room hidden"][dimStep]],["small","Smaller menu"],["centre","Recentre"],["exit","Exit VR"]].filter(k=>k[0]!=="room"||see||arOK)
     :[["names",hideNames?"Show names":"Hide names"],["tour","Show guide"]],742);
-  const st=notice||(demo?"Example data, not your Wi-Fi":S.error&&S.aps.length?S.error:u.new?"Version "+u.new+" is available. See More.":S.recording?"Recording streaming quality. Wi-Fi scans wait.":mode==="map"?"Wi-Fi scans wait while the room map is open":S.paused?"Scans paused. Signal strength stays live.":S.age==null?"":"Scans every 30 seconds");
+  const st=notice||(demo?"Example data, not your Wi-Fi":S.error&&S.aps.length?S.error:u.new?"Version "+u.new+" is available. See More.":S.recording?"Recording streaming quality. Wi-Fi scans wait.":mode==="map"?"Wi-Fi scans wait while the room map is open":S.paused?"Scans paused. Signal strength stays live.":S.streaming==="pc"?"PC stream running, so Wi-Fi scans wait":S.streaming?"Busy download or stream, so Wi-Fi scans wait":S.age==null?"":"Scans every 30 seconds");
   text(st,48,874,30,!notice&&(demo||S.error||u.new)?"#f2b233":dim,400,840);
   if(S.version){dx.textAlign="right";text("Version "+S.version,DW-48,874,30,dim);dx.textAlign="left"}
   deskTex=texture(dc,deskTex);
