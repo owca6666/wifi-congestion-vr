@@ -22,11 +22,11 @@ before = session("2026-12-19T19:30:00Z", 900, 300, {1: ("game", 40), 10: ("wifi"
 after = session("2026-12-20T19:30:00Z", 900, 180, {1: ("game", 36), 31: ("game", 22)}, [(203, 26), (466, 58), (688, 21)])
 json.dump([after, before], open(D + "/sessions.json", "w"))
 subprocess.run(["go", "build", "-o", H + "/app", "."], cwd="pc", check=True)
-app = subprocess.Popen([H + "/app", "--no-window"], env=dict(os.environ, HOME=H)); time.sleep(1.5)
+app = subprocess.Popen([H + "/app", "--no-window"], env=dict(os.environ, HOME=H, WCPC_TEST_LIST=H + "/list")); time.sleep(1.5)
 try:
     with sync_playwright() as pw:
         g = pw.chromium.launch().new_page(viewport=dict(width=1040, height=900), device_scale_factor=1.5, locale="en-GB", timezone_id="Europe/London")
-        g.goto("http://127.0.0.1:47814/"); g.wait_for_selector("#verdict")
+        g.goto("http://127.0.0.1:47814/"); g.wait_for_selector("#verdict"); g.wait_for_timeout(1500)
         def shot(name, first, last):  # from one heading to just above another
             top = 0 if first is None else g.locator("h2", has_text=first).bounding_box()["y"] - 20
             end = g.locator("h2", has_text=last).bounding_box()["y"] - 16

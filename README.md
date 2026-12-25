@@ -109,7 +109,7 @@ The app's own Wi-Fi scans wait while a PC stream or a recording is running, so i
 
 Closing the window quits the app. It saves what it has recorded so far.
 
-**Don't want to open it each time?** Turn on **Start with SteamVR** at the bottom of the app. It then records every stream by itself, without a window, and quits when SteamVR does. Open the app any time to see the results.
+**Don't want to open it each time?** Turn on **Start with SteamVR** at the top of the app. It then records every stream by itself, without a window, and quits when SteamVR does. Open the app any time to see the results.
 
 ### What it shows
 
@@ -151,7 +151,7 @@ The app finds the right stream by its time, and lines up the two clocks if they 
 - It keeps your last 30 sessions. Pick an older one from the list at the top.
 - **Copy report** gives a summary that's safe to post: it has no network addresses or serial numbers. **Open a file** also reads a `driver_vrlink.txt` from someone else.
 - Its results come from SteamVR's own streaming log. It also notes how busy your processor and memory are, and your graphics card if it's an NVIDIA one.
-- It needs no admin rights and sends nothing to the internet. It only talks to the headset, to fetch your recordings. The update check, at the bottom of the app, is off unless you turn it on, and only reads a version number from GitHub. The only setting it can change is **Start with SteamVR**, which is off until you turn it on. To remove the app, turn that off, quit it, then delete the `.exe` and the folder `%LOCALAPPDATA%\WifiCongestionPC`.
+- It needs no admin rights and sends nothing to the internet. It only talks to the headset, to fetch your recordings. The update check, at the top of the app, is off unless you turn it on, and only reads a version number from GitHub. The only setting it can change is **Start with SteamVR**, which is off until you turn it on. To remove the app, turn that off, quit it, then delete the `.exe` and the folder `%LOCALAPPDATA%\WifiCongestionPC`.
 
 ## The menu
 
