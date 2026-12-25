@@ -416,6 +416,7 @@ func score(s *Session) {
 			}
 		}
 	}
+	s.Hiccups = foldDrops(s.Hiccups)
 	s.Felt = 0
 	for _, h := range s.Hiccups {
 		if h.Ms >= feltMs || h.Kind == "lost" || h.Kind == "reset" {
@@ -430,6 +431,22 @@ func score(s *Session) {
 	}
 	sort.SliceStable(s.Causes, func(i, j int) bool { return s.Causes[i].N > s.Causes[j].N })
 	judge(s)
+}
+
+// foldDrops leaves out the pauses that belong to a lost connection. As a link fails, SteamVR notes
+// a pause three times a second, and a long one when it is back. That is one drop, not ten pauses.
+func foldDrops(all []Hiccup) []Hiccup {
+	out := []Hiccup{}
+	for _, h := range all {
+		part := false
+		for _, d := range all {
+			part = part || (h.Kind != "lost" && d.Kind == "lost" && h.T > d.T-5 && h.T < d.T+d.Ms/1000+5)
+		}
+		if !part {
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 func badPct(s *Session) float64 {
@@ -454,7 +471,9 @@ func judge(s *Session) {
 		}
 	}
 	for _, h := range s.Hiccups {
-		lost, adapter = lost || h.Kind == "lost", adapter || h.Adapter
+		if h.Kind == "lost" { // the picture is gone for seconds, so it weighs as much as five pauses
+			lost, adapter, felt = true, adapter || h.Adapter, felt+4
+		}
 	}
 	// Every wireless stream drops a few frames, and loading a game always costs some. Allow for that.
 	fewLate := pct < 1 && rough <= math.Max(1, s.Secs/600)

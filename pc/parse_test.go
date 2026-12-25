@@ -107,6 +107,22 @@ func TestReconnect(t *testing.T) {
 	}
 }
 
+// The log of a real unplugging: a pause every 0.3 s as the link fails, and a long one when it is back.
+func TestOneDrop(t *testing.T) {
+	win, x := at(75, "[ProblemAttribution] 1800 frames, outcomes:"), at(50, "Bad link event: d=90 ms 350.0 mbit/s -> 350.0 mbit/s, ping 2 ms, holdoff 1, auto 0")
+	for i := 0; i < 9; i++ {
+		x += at(62.8+0.31*float64(i), "THROTTLE EVENT: 300400")
+	}
+	x += at(66, "Connection inactive at 66") + at(69, "Connection active at 69") + at(69.1, "THROTTLE EVENT: 6300000") + win
+	s := finish(parse(strings.Replace(session(120), win, x, 1) + at(130, "Connection inactive at 130")).Sessions[0], nil)
+	if s.Felt != 2 || len(s.Hiccups) != 2 || s.Hiccups[1].Kind != "lost" || s.Verdict != "noticeable" {
+		t.Errorf("%s, %d felt, %+v", s.Verdict, s.Felt, s.Hiccups)
+	}
+	if again := foldDrops(s.Hiccups); len(again) != 2 {
+		t.Error("folding twice changes it")
+	}
+}
+
 // When pauses are the problem, a handful of late frames mustn't decide the first tip.
 func TestPauseAdvice(t *testing.T) {
 	win := at(75, "[ProblemAttribution] 1800 frames, outcomes:")
