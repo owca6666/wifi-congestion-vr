@@ -52,6 +52,20 @@ try:
   for i in range(6):
     v.evaluate("H.x+=.5;H.z-=.3");v.wait_for_timeout(1100)
   print("tiles",v.evaluate("tiles.size"),"lag",v.evaluate("JSON.stringify(lag)"));v.wait_for_timeout(3500);v.evaluate(aim,"metric");v.wait_for_timeout(300);print("metric",v.evaluate("metric"),"lag tiles",v.evaluate("[...tiles.values()].filter(t=>t.lags.length).map(t=>t.lags)"));v.evaluate("H.pitch=-.6");v.wait_for_timeout(300);v.screenshot(path="test/xrmap.png")
+  # grab the desk by its bar, move it, let go; then the same with the grip on the desk itself
+  v.evaluate(aim,"mode");v.wait_for_timeout(400)
+  point="""([x,y])=>{const k=deskPlane(),q=add(add(k.c,k.r,(x/DW-.5)*dw),k.u,(.5-y/DH)*dh),w=xf(place(desk),q,1),d=norm(sub(w,[H.x+.1,H.y-.2,H.z]));C.yaw=Math.atan2(-d[0],-d[2]);C.pitch=Math.asin(d[1])}"""
+  fire="""t=>{const e=new Event(t);e.frame=SS.fr();e.inputSource=SS.inputSources[0];SS.dispatchEvent(e)}"""
+  for name,xy,on,off in (("bar",[600,872],"selectstart","selectend"),("grip",[500,300],"squeezestart","squeezeend")):
+    v.evaluate(point,xy);v.wait_for_timeout(200);b0=v.evaluate("xf(place(desk),deskPlane().c,1)")
+    v.evaluate(fire,on);v.wait_for_timeout(200);held=v.evaluate("xf(place(desk),deskPlane().c,1)");v.evaluate("C.yaw+=.6;C.pitch+=.35");v.wait_for_timeout(400)
+    if name=="bar":v.evaluate("H.yaw=C.yaw;H.pitch=-.1");v.wait_for_timeout(300);v.screenshot(path="test/grab.png")
+    if on=="selectstart":v.evaluate("SS.click()")
+    v.evaluate(fire,off);v.wait_for_timeout(200);after=v.evaluate("xf(place(desk),deskPlane().c,1)");v.evaluate("C.yaw-=.4");v.wait_for_timeout(300)
+    print(name,"start",b0,"no jump",max(abs(a-b) for a,b in zip(b0,held))<.02,"moved",after,"stays",v.evaluate("xf(place(desk),deskPlane().c,1)")==after,"mode",v.evaluate("mode"),"saved",v.evaluate("localStorage.desk"))
+  want=v.evaluate("panel");v.evaluate("SS.end()");v.wait_for_timeout(300);v.click("#vr");v.wait_for_timeout(900);print("next session keeps it",max(abs(a-b) for a,b in zip(want,v.evaluate("panel")))<.01,"in view of user",v.evaluate("Math.hypot(...sub(xf(place(desk),deskPlane().c,1),[H.x,H.y,H.z]))"))
+  v.evaluate(aim,"mode");v.wait_for_timeout(400);print("button after move -> mode",v.evaluate("mode"));v.evaluate(aim,"mode");v.wait_for_timeout(300)
+  v.evaluate(aim,"centre");v.wait_for_timeout(300);print("recentre",v.evaluate("[panel,localStorage.desk]"))
   v.evaluate(aim,"exit");v.wait_for_timeout(300);print("xr after exit",v.evaluate("xr"))
   # passthrough: paint a bright room wherever the headset would show the cameras
   r=pg(1800,900,True);r.goto("file://"+os.path.abspath("src/index.html"));r.wait_for_timeout(1500)

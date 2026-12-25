@@ -180,7 +180,7 @@ async function act(id){
   if(id==="guide")guide=!guide;
   if(id==="metric")metric=metric==="lag"?"signal":"lag";
   if(id==="room")dimStep=(dimStep+1)%3;
-  if(id==="centre")wantCentre=true;
+  if(id==="centre"){wantCentre=true;panel=[...DESK0];look=null;try{localStorage.removeItem("desk")}catch(e){}}
   if(id==="exit"&&xr)xr.end();
   if(id==="demo")useDemo();
   if((id==="scan"||id==="pause")&&!demo)try{S=await call(id==="scan"?"api/scan":S.paused?"api/resume":"api/pause",true)}catch(e){}
@@ -360,7 +360,7 @@ function demoWalk(){for(let i=-4;i<=4;i++)for(let j=-6;j<=1;j++)if((i+j*3)%7&&!(
   const d=-44-Math.hypot(i+4,j+6)*4.4-(i>1?6:0);tiles.set(i+","+j,{i,j,n:1,d,lags:[2.6+Math.max(0,-d-52)**1.5*.2+((i*5+j*3)&3)],got:5,sent:5})}}
 
 /* ---------- control desk ---------- */
-const DW=1200,DH=830,dw=1.05,dh=dw*DH/DW,dc=document.createElement("canvas"),dx=dc.getContext("2d");dc.width=DW;dc.height=DH;
+const DW=1200,PH=830,DH=906,dw=1.05,dh=dw*DH/DW,dc=document.createElement("canvas"),dx=dc.getContext("2d");dc.width=DW;dc.height=DH;
 /* how dark the camera view is behind the networks; the button offers the next step */
 const DIM=[.6,.0,.95];let dimStep=0;
 let buttons=[],deskTex=null,hotBtn=null;
@@ -369,7 +369,9 @@ function text(t,x,y,size,color="#eaf1f7",weight=400,w=9999){dx.font=weight+" "+s
 function wrap(t,x,y,size,w,color){dx.font="400 "+size+"px "+FONT;dx.fillStyle=color;let line="";for(const k of t.split(" ")){if(dx.measureText(line+k).width>w){dx.fillText(line,x,y);y+=size*1.35;line=""}line+=k+" "}dx.fillText(line,x,y)}
 function buildDesk(){
   dx.clearRect(0,0,DW,DH);dx.textBaseline="alphabetic";
-  dx.fillStyle="#0e1826";dx.strokeStyle="#4a6480";dx.lineWidth=5;dx.beginPath();dx.roundRect(3,3,DW-6,DH-6,36);dx.fill();dx.stroke();
+  dx.fillStyle="#0e1826";dx.strokeStyle="#4a6480";dx.lineWidth=5;dx.beginPath();dx.roundRect(3,3,DW-6,PH-6,36);dx.fill();dx.stroke();
+  if(xr){const on=grab||hotBtn==="move";dx.fillStyle=on?"#5ef0c0":"#0e1826";dx.beginPath();dx.roundRect(HX,PH+12,DW-2*HX,60,30);dx.fill();dx.stroke();
+    dx.textAlign="center";text(grab?"Let go to place":"Hold to move",DW/2,PH+53,31,on?"#06231a":"#ffffff",600);dx.textAlign="left"}
   const me=mine(),a=S.aps.find(z=>z.bssid===hover)||me,dim="#c3d2e0";
   if(S.error&&!S.aps.length){text("Can't scan for Wi-Fi",48,90,44,"#eaf1f7",600);wrap(S.error,48,150,32,1100,dim)}
   else if(!loaded||(!S.aps.length&&S.scanning))text("Scanning for networks. This takes up to 15 seconds.",48,90,34);
@@ -378,13 +380,13 @@ function buildDesk(){
     const d=link&&link.dbm,L=metric==="lag",lit=c=>css(mix(c,WHITE,.4));
     if(L){
       const bad=lag&&lag.error,ms=lag&&lag.ms,lost=lag&&lag.sent&&!lag.got;
-      text(bad?"No lag reading":lost?"No reply":ms!=null?(ms<10?ms.toFixed(1):Math.round(ms))+" ms":"Measuring…",48,190,84,ms!=null?lit(lagColor(ms)):"#ffffff",600,680);
+      text(bad?"No latency reading":lost?"No reply":ms!=null?(ms<10?ms.toFixed(1):Math.round(ms))+" ms":"Measuring…",48,190,84,ms!=null?lit(lagColor(ms)):"#ffffff",600,680);
       text(bad?lag.error:lost?"The router didn't answer here":ms==null?"":ms<8?"Excellent here":ms<20?"Good here":ms<40?"Slow here: you may notice it when streaming":"Poor here: expect stutter",48,246,34,"#eaf1f7",400,690);
     }else{
       text(d!=null?d+" dBm":"Not connected",48,190,84,d!=null?lit(sigColor(d)):dim,600);
       if(d!=null)text(d>-55?"Excellent here":d>-65?"Good here":d>-73?"Weak here: expect slower speeds":"Poor here: expect drop-outs",48,246,34);
     }
-    wrap(L?"Lag is the time to your router and back. Stand still for two seconds on each spot. Signal is recorded too.":"Walk around slowly. Each floor tile shows the signal of your own network at that spot. Lag is recorded too.",48,336,32,620,dim);
+    wrap(L?"Latency is the time to your router and back. Stand still for two seconds on each spot. Signal is recorded too.":"Walk around slowly. Each floor tile shows the signal of your own network at that spot. Latency is recorded too.",48,336,32,620,dim);
     text("Tiles mapped: "+tiles.size,48,486,32);
     (L?[3,8,16,32,60]:[-40,-51,-62,-73,-84]).forEach((v,i)=>{dx.fillStyle=css(L?lagColor(v):sigColor(v));dx.fillRect(760+i*78,150,74,60);text(L&&i===4?"60+":String(v),776+i*78,250,28,dim)});
     text(L?"Fast":"Strong",762,134,30);dx.textAlign="right";text(L?"Slow":"Weak",1148,134,30);dx.textAlign="left";
@@ -421,7 +423,7 @@ function buildDesk(){
   }
   // buttons
   const L=[["mode",mode==="map"?"Networks":"Room map"]];
-  if(mode==="map")L.push(["metric",metric==="lag"?"Show signal":"Show lag"],["clear","Clear map"]);else if(!demo)L.push(["scan",S.scanning?"Scanning…":"Scan now"]);
+  if(mode==="map")L.push(["metric",metric==="lag"?"Show signal":"Show latency"],["clear","Clear map"]);else if(!demo)L.push(["scan",S.scanning?"Scanning…":"Scan now"]);
   if(mode!=="map"&&S.pc)L.push(["guide",guide?"Back":"PC channel"]);
   if(!demo&&mode!=="map")L.push(["pause",S.paused?"Resume scans":"Pause scans"]);
   if(xr&&see&&mode!=="map")L.push(["room",["Room: dimmed","Room: clear","Room: hidden"][dimStep]]);
@@ -436,8 +438,30 @@ function buildDesk(){
   if(S.version){dx.textAlign="right";text("Version "+S.version,DW-48,784,30,dim);dx.textAlign="left"}
   deskTex=texture(dc,deskTex);
 }
-/* desk plane in its own frame: a sloped board in front of you, below eye level */
-function deskPlane(){const t=38*RAD;return {c:[0,ring.eye-.7,-.98],r:[1,0,0],u:[0,Math.cos(t),-Math.sin(t)]}}
+/* Where the desk sits, measured from your eyes: right, up, back. It always turns to face you. */
+const HX=330,DESK0=[0,-.73,-.98];
+let panel=[...DESK0],look=null,grab=null;
+try{const v=JSON.parse(localStorage.getItem("desk"));if(Array.isArray(v)&&v.length===3&&v.every(Number.isFinite)&&Math.hypot(...v)<3)panel=v}catch(e){}
+function deskPlane(){
+  const o=xr?panel:DESK0,c=[o[0],ring.eye+o[1],o[2]],n=norm(sub(xr&&look||[0,ring.eye,0],c)),flat=Math.hypot(n[0],n[2]);
+  const r=flat>.08?[n[2]/flat,0,-n[0]/flat]:[1,0,0];
+  return {c,r,u:cross(n,r)};
+}
+/* The desk hangs off the controller at the spot where it was grabbed. */
+function startGrab(src,m){
+  const k=deskPlane(),c=xf(place(desk),k.c,1),d=sub(c,[m[12],m[13],m[14]]);
+  grab={src,at:[0,1,2].map(i=>m[i*4]*d[0]+m[i*4+1]*d[1]+m[i*4+2]*d[2])};desk.go=false;dirty=true;
+}
+function moveGrab(m,head,yaw){
+  const ax=grab.src.gamepad&&grab.src.gamepad.axes,y=ax?(ax.length>3?ax[3]:ax[1])||0:0; // stick: nearer or further
+  if(Math.abs(y)>.2){const l=Math.hypot(...grab.at),k=clamp(l*(1-y*.02),.35,2.4)/l;grab.at=grab.at.map(v=>v*k)}
+  const c=xf(m,grab.at,1);c[1]=clamp(c[1],.25,2.6);
+  let v=sub(c,head);const l=Math.hypot(...v);
+  if(l<.35)v=l>.01?v.map(x=>x*.35/l):[0,0,-.35];else if(l>2.5)v=v.map(x=>x*2.5/l);
+  desk={p:[head[0],0,head[2]],yaw}; // measure from where you are now, so it opens in the same place next time
+  const q=toLocal(desk,add(head,v),1);panel=[q[0],q[1]-ring.eye,q[2]];look=toLocal(desk,head,1);buildDeskMesh();
+}
+function endGrab(){if(!grab)return;grab=null;dirty=true;try{localStorage.setItem("desk",JSON.stringify(panel.map(v=>+v.toFixed(3))))}catch(e){}}
 function buildDeskMesh(){const d=deskPlane(),P=(s,t)=>add(add(d.c,d.r,s*dw/2),d.u,t*dh/2);deskMesh.quad(P(-1,-1),P(1,-1),P(1,1),P(-1,1),[0,1,0,0],[1,1,0,0],[1,0,0,0],[0,0,0,0]).up()}
 
 let xr=null;
@@ -448,7 +472,8 @@ function refresh(){buildRing();buildTiles();buildDesk();buildDeskMesh();dirty=fa
 function pick(o,d){
   const lo=toLocal(desk,o,1),ld=toLocal(desk,d,0),k=deskPlane(),n=cross(k.r,k.u),den=dot(ld,n);
   if(den<-1e-4){const t=dot(sub(k.c,lo),n)/den;if(t>0){const q=sub(add(lo,ld,t),k.c),x=(dot(q,k.r)/dw+.5)*DW,y=(.5-dot(q,k.u)/dh)*DH;
-    if(x>=0&&x<=DW&&y>=0&&y<=DH){const b=buttons.find(b=>x>=b.x&&x<=b.x+b.w&&y>=b.y&&y<=b.y+b.h);return {t,btn:b?b.id:null,desk:true}}}}
+    if(xr&&y>PH&&y<=DH&&x>=HX&&x<=DW-HX)return {t,btn:"move",desk:true};
+    if(x>=0&&x<=DW&&y>=0&&y<=PH){const b=buttons.find(b=>x>=b.x&&x<=b.x+b.w&&y>=b.y&&y<=b.y+b.h);return {t,btn:b?b.id:null,desk:true}}}}
   if(mode==="map")return {t:3};
   const p=toLocal(ring,o,1),v=toLocal(ring,d,0),A=v[0]*v[0]+v[2]*v[2],B=p[0]*v[0]+p[2]*v[2],C=p[0]*p[0]+p[2]*p[2]-R*R,D=B*B-A*C;
   if(A<1e-6||D<0)return {t:3};
@@ -518,8 +543,15 @@ async function enter(kind){
     catch(e){floor=false;space=(await s.requestReferenceSpace("local")).getOffsetReferenceSpace(new XRRigidTransform({x:0,y:-1.6,z:0}))}
     space.addEventListener("reset",()=>{wantCentre=true;if(tiles.size){tiles.clear();notice="The headset reset its position, so the room map was cleared"}dirty=true});
     xr=s;see=kind==="immersive-ar"&&s.environmentBlendMode!=="opaque";wantCentre=true;tiles.clear();hover=hotBtn=null;notice=floor?"":"Floor height is a guess on this device";
-    s.addEventListener("end",()=>{xr=null;ring={p:[0,0,0],yaw:0,eye:1.6};desk={p:[0,0,0],yaw:0};wantCentre=false;notice="";tiles.clear();rayMesh.up();hover=hotBtn=null;dirty=true;requestAnimationFrame(flatFrame)});
-    s.addEventListener("select",e=>{const p=e.frame.getPose(e.inputSource.targetRaySpace,space);if(!p)return;const m=p.transform.matrix,h=pick(xf(m,[0,0,0],1),norm(xf(m,[0,0,-1],0)));if(h.btn)act(h.btn)});
+    s.addEventListener("end",()=>{endGrab();look=null;xr=null;ring={p:[0,0,0],yaw:0,eye:1.6};desk={p:[0,0,0],yaw:0};wantCentre=false;notice="";tiles.clear();rayMesh.up();hover=hotBtn=null;dirty=true;requestAnimationFrame(flatFrame)});
+    const start=e=>{
+      const p=e.frame.getPose(e.inputSource.targetRaySpace,space);if(!p)return;
+      const m=p.transform.matrix,h=pick(xf(m,[0,0,0],1),norm(xf(m,[0,0,-1],0)));
+      if(e.type==="squeezestart"?h.desk:h.btn==="move"){startGrab(e.inputSource,m);grab.by=e.type}
+    },stop=e=>{if(grab&&grab.src===e.inputSource&&grab.by===(e.type==="squeezeend"?"squeezestart":"selectstart"))endGrab()};
+    for(const t of ["selectstart","squeezestart"])s.addEventListener(t,start);
+    for(const t of ["selectend","squeezeend"])s.addEventListener(t,stop);
+    s.addEventListener("select",e=>{if(grab)return;const p=e.frame.getPose(e.inputSource.targetRaySpace,space);if(!p)return;const m=p.transform.matrix,h=pick(xf(m,[0,0,0],1),norm(xf(m,[0,0,-1],0)));if(h.btn)act(h.btn)});
     s.requestAnimationFrame(xrFrame);
   }catch(e){msg.textContent="VR didn't start: "+(e.message||e)+". Close other VR apps and try again.";if(xr)xr.end();}
 }
@@ -537,23 +569,25 @@ function xrFrame(t,fr){
   if(mode==="map"){
     // the desk trails behind you while you walk
     const dy=Math.atan2(Math.sin(hy-desk.yaw),Math.cos(hy-desk.yaw)),far=Math.hypot(head[0]-desk.p[0],head[2]-desk.p[2]);
-    if(far>.5||Math.abs(dy)>1.0)desk.go=true;
+    if(!grab&&(far>.5||Math.abs(dy)>1.0)){desk.go=true;look=null}
     if(desk.go){desk.p[0]+=(head[0]-desk.p[0])*.06;desk.p[2]+=(head[2]-desk.p[2])*.06;desk.yaw+=dy*.06;if(far<.05&&Math.abs(dy)<.08)desk.go=false}
     if(link&&t-lastSample>700){lastSample=t;sampleSignal(head[0],head[2],link.dbm)}
     if(lag&&lag.fresh){ // skip readings taken while moving to another spot
       lag.fresh=false;if(!lag.error&&lag.sent&&lagFrom&&Math.hypot(head[0]-lagFrom[0],head[2]-lagFrom[2])<CELL)sampleLag(head[0],head[2],lag);lagFrom=head}
-  }else if(desk.p[0]!==ring.p[0]||desk.p[2]!==ring.p[2]||desk.yaw!==ring.yaw)desk={p:[...ring.p],yaw:ring.yaw};
+  }
+  if(grab&&![...xr.inputSources].includes(grab.src))endGrab();
   const hits=[];
   for(const s of xr.inputSources){
     const p=fr.getPose(s.targetRaySpace,space);if(!p||s.targetRayMode==="screen")continue;
-    const q=p.transform.matrix,o=xf(q,[0,0,0],1),d=norm(xf(q,[0,0,-1],0)),h=pick(o,d);hits.push(h);
+    const q=p.transform.matrix,o=xf(q,[0,0,0],1),d=norm(xf(q,[0,0,-1],0));if(grab&&grab.src===s)moveGrab(q,head,hy);
+    const h=pick(o,d);if(!grab)hits.push(h);
     const end=add(o,d,h.t),c=h.btn||h.ap?rgba(YOU,.95):rgba(WHITE,.6),fade=rgba(WHITE,.7);
     if(s.targetRayMode==="tracked-pointer")for(const w of [norm(cross(d,[0,1,.01])),norm(cross(cross(d,[0,1,.01]),d))])
       rayMesh.quad(add(o,w,-.003),add(o,w,.003),add(end,w,.003),add(end,w,-.003),c,c,fade,fade);
     const rt=norm(cross(sub(end,head),[0,1,.01])),up=norm(cross(rt,sub(end,head))),z=.009*Math.max(1,h.t);
     rayMesh.quad(add(end,rt,-z),add(end,up,-z),add(end,rt,z),add(end,up,z),c,c,c,c);
   }
-  rayMesh.up();setHover(hits);
+  rayMesh.up();if(!grab)setHover(hits);
   if(dirty)refresh();
   for(const v of pose.views){const p=layer.getViewport(v);if(!p)continue;gl.viewport(p.x,p.y,p.width,p.height);drawScene(mul(v.projectionMatrix,v.transform.inverse.matrix),see)}
 }

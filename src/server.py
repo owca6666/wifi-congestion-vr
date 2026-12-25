@@ -6,7 +6,7 @@ Listens on this device only. Nothing is stored or sent anywhere.
 import argparse, json, os, re, shutil, socket, statistics, subprocess, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.3.1"
+VERSION = "1.4"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 CHROMIUM = "org.chromium.Chromium"
@@ -306,7 +306,7 @@ class Scanner:
                 self.heard[method] = True
             if got or self.heard.get(method):
                 return ms, got, sent
-        raise RuntimeError("Your router doesn't answer lag tests")
+        raise RuntimeError("Your router doesn't answer latency tests")
 
     def lag_loop(self):
         while True:
@@ -474,9 +474,9 @@ def main():
             pc["iface"], pc["channel"], pc["width"], pc["connected"]) if pc["freq"] else pc["iface"] + ", off"))
         try:
             ms, got, sent = scanner.measure_lag()
-            print("Lag to router: %s, %d of %d answered" % ("none" if ms is None else "%.1f ms" % ms, got, sent))
+            print("Latency to router: %s, %d of %d answered" % ("none" if ms is None else "%.1f ms" % ms, got, sent))
         except RuntimeError as e:
-            print("Lag to router: " + str(e))
+            print("Latency to router: " + str(e))
         return
     try:
         srv = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(scanner, args.port))
