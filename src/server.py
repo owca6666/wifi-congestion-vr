@@ -5,10 +5,10 @@ Listens on this device only. Wi-Fi data never leaves it. The only internet reque
 optional update check, which downloads a version number from GitHub, and the update itself
 if you press Update now.
 """
-import argparse, bisect, glob, json, os, re, shutil, socket, statistics, subprocess, sys, tempfile, threading, time, urllib.request
+import argparse, bisect, glob, json, os, re, shutil, signal, socket, statistics, subprocess, sys, tempfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.7.1"
+VERSION = "1.7.2"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
@@ -858,6 +858,7 @@ class Scanner:
         self.lag = {"seq": 0, "ms": None, "got": 0, "sent": 0, "error": None}
         self.heard = {}         # method -> it has worked at least once
         self.updates = self.recorder = None
+        self.quit = threading.Event()   # set by the Quit app button
         self.stream, self.streaming, self.devices, self.looked = StreamWatch(), None, {}, None
 
     def interface(self):
@@ -1056,7 +1057,7 @@ def make_handler(scanner, port):
                 with open(os.path.join(HERE, "index.html"), "rb") as f:
                     return self.reply(200, f.read(), "text/html; charset=utf-8")
             if self.path == "/api/ping":
-                return self.reply(200, {"app": "wifi-congestion-vr"})
+                return self.reply(200, {"app": "wifi-congestion-vr", "quitting": scanner.quit.is_set()})
             if self.path == "/api/state":
                 scanner.last_client = time.monotonic()
                 return self.reply(200, scanner.snapshot())
@@ -1081,6 +1082,10 @@ def make_handler(scanner, port):
                 scanner.updates.set(self.path.endswith("on"))
             elif self.path == "/api/updates/install":
                 scanner.updates.install()
+            elif self.path == "/api/quit":
+                scanner.recorder.stop()
+                self.reply(200, {})
+                return scanner.quit.set()
             elif self.path == "/api/rec/report":
                 try:
                     return self.reply(200, {"path": scanner.recorder.report()})
@@ -1100,12 +1105,36 @@ def make_handler(scanner, port):
     return Handler
 
 
+PROFILE = "~/.var/app/%s/config/wifi-congestion-vr" % CHROMIUM
+
+
+def close_browser(proc):
+    """The window closes itself when you quit. If it doesn't, ask only our own browser to stop,
+    never the Chromium used for normal browsing."""
+    ours = ("--user-data-dir=" + os.path.expanduser(PROFILE)).encode()
+    for wrappers in (False, True):      # the browser first, so it can shut down tidily
+        end = time.monotonic() + 3
+        while time.monotonic() < end:
+            if proc.poll() is not None:
+                return
+            time.sleep(0.1)
+        for d in glob.glob("/proc/[0-9]*/cmdline"):
+            try:
+                with open(d, "rb") as f:
+                    args = f.read().split(b"\0")
+                wrapper = os.path.basename(args[0]) in (b"bwrap", b"flatpak")
+                if ours in args and (wrappers or not wrapper) and not any(a.startswith(b"--type=") for a in args):
+                    os.kill(int(d.split("/")[2]), signal.SIGTERM)
+            except (OSError, ValueError):
+                pass
+
+
 def open_browser(port):
     url = "http://localhost:%d/" % port
     if not shutil.which("flatpak"):
         sys.exit("flatpak is missing, so Chromium can't be started. Open %s yourself." % url)
     # A separate profile keeps this window apart from normal browsing.
-    profile = os.path.expanduser("~/.var/app/%s/config/wifi-congestion-vr" % CHROMIUM)
+    profile = os.path.expanduser(PROFILE)
     return subprocess.Popen(["flatpak", "run", CHROMIUM, "--user-data-dir=" + profile,
                              "--enable-features=OpenXR", "--no-first-run",
                              "--no-default-browser-check", "--app=" + url])
@@ -1141,39 +1170,53 @@ def main():
         print("Streaming log: " + ("found" if log else "found in the system journal" if not code and out.strip()
                                    else "not found yet (stream from a PC once, then check again)"))
         return
-    try:
-        srv = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(scanner, args.port))
-    except OSError:
+    for attempt in range(40):
         try:
-            with urllib.request.urlopen("http://127.0.0.1:%d/api/ping" % args.port, timeout=2) as r:
-                ours = json.load(r).get("app") == "wifi-congestion-vr"
-        except Exception:
-            ours = False
-        if not ours:
-            sys.exit("Port %d is in use by another program." % args.port)
-        if not args.no_browser:
-            open_browser(args.port)     # already running: just bring up the window
-        return
+            srv = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(scanner, args.port))
+            break
+        except OSError:
+            seen = {}
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:%d/api/ping" % args.port, timeout=2) as r:
+                    seen = json.load(r)
+            except Exception:
+                pass
+            if seen.get("quitting") or (not seen and attempt < 6):
+                time.sleep(0.5)         # it was just quit, and is still saving
+                continue
+            if seen.get("app") != "wifi-congestion-vr":
+                sys.exit("Port %d is in use by another program." % args.port)
+            if not args.no_browser:
+                open_browser(args.port)     # already running: just bring up the window
+            return
+    else:
+        sys.exit("The app is still closing. Try again in a moment.")
     srv.daemon_threads = True
     scanner.updates, scanner.recorder = Updates(), Recorder(scanner)
     threading.Thread(target=scanner.loop, daemon=True).start()
     threading.Thread(target=scanner.lag_loop, daemon=True).start()
     if args.no_browser:
         print("Open http://localhost:%d/" % args.port)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
-            srv.serve_forever()
+            scanner.quit.wait()
+            scanner.recorder.finish()
         except KeyboardInterrupt:
             pass
         return
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
-        code = open_browser(args.port).wait()
+        browser = open_browser(args.port)
+        while browser.poll() is None and not scanner.quit.wait(0.3):
+            pass
         # A recording carries on without the window. Reopening the app reconnects to it.
         closed = time.monotonic()
-        while scanner.recorder.on or (scanner.last_client > closed + 5 and time.monotonic() - scanner.last_client < 90):
-            time.sleep(1)
+        while not scanner.quit.is_set() and (scanner.recorder.on or (scanner.last_client > closed + 5 and time.monotonic() - scanner.last_client < 90)):
+            scanner.quit.wait(1)
+        if scanner.quit.is_set():
+            close_browser(browser)
         scanner.recorder.finish()
-        sys.exit(code)
+        sys.exit(browser.poll() if not scanner.quit.is_set() else 0)
     except KeyboardInterrupt:
         pass
 

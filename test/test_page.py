@@ -110,6 +110,9 @@ try:
   # stutter recorder, on the simulated radio
   press(v,"tab:pc");press(v,"page:rec");press(v,"recstart",4000);open(LOG,"a").write(time.strftime("%a %b %d %Y %H:%M:%S")+".100000 [Info] - frame 7 was entirely dropped\n");v.wait_for_timeout(4000);ck("recording",v.evaluate("rec.on&&rec.secs>=3&&rec.events&&rec.log"),v.evaluate("JSON.stringify([rec.secs,rec.typical,rec.source,rec.buckets.length])"));press(v,"recstop",2000);ck("stopped",not v.evaluate("rec.on"))
   press(v,"exit");ck("exit",v.evaluate("xr===null"))
+  hits=[];v.route("**/api/quit",lambda q:(hits.append(q.request.method),q.fulfill(json={})));v.evaluate("window.close=()=>{window.shut=true}")
+  v.click("#vr");v.wait_for_timeout(1200);v.evaluate("act('tab:net')");v.wait_for_timeout(300);open("/tmp/vrdesk.png","wb").write(base64.b64decode(v.evaluate("dx.canvas.toDataURL()").split(",")[1]))
+  press(v,"quit",600);ck("quit from VR",hits==["POST"] and v.evaluate("xr===null&&window.shut===true"),hits)
   r=pg(1800,900,True);r.add_init_script(seen);r.goto("file://"+os.path.abspath("src/index.html"));r.wait_for_timeout(1500)
   r.evaluate("(()=>{const o=gl.clearColor.bind(gl);window.dimSeen=[];gl.clearColor=(x,y,z,a)=>{if(see){dimSeen.push(a);const k=.75*(1-a);o(x+k,y+k,z+k,1)}else o(x,y,z,a)}})()")
   r.click("#ar");r.wait_for_timeout(1200);r.evaluate("H.yaw=.15;H.pitch=-.12");r.wait_for_timeout(400);r.screenshot(path="test/ar.png")

@@ -107,10 +107,11 @@ An optional companion for the PC you stream from. The headset can see that the P
 ## The menu
 
 - **Move it:** hold the trigger on the **Hold to move** bar, or hold the grip button while pointing at the menu. The thumbstick brings it nearer or further. It remembers its place, and **Recentre** puts it back.
-- **Smaller menu:** a wrist-sized version attached to your left controller. Move it with your right hand, the same way as the big one.
+- **Small menu:** a wrist-sized version attached to your left controller. Move it with your right hand, the same way as the big one.
 - **Room:** in the room view, dims, clears or hides your real room behind the networks. In the room map it can be clear or dimmed, and starts clear so you can see where you walk. If you started without the room view, **See my room** turns it on.
 - **Scan now** and **Pause scans:** the app scans every 30 seconds unless you pause it.
 - **More:** hide network names before you share a screenshot, turn the update check on or off, or replay the guide.
+- **Exit VR** goes back to the app's window. **Quit app** closes everything, and saves a recording if one is running.
 
 ## Limits
 
