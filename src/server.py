@@ -8,7 +8,7 @@ if you press Update now.
 import argparse, bisect, glob, json, os, re, shutil, socket, statistics, subprocess, sys, tempfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.7"
+VERSION = "1.7.1"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")

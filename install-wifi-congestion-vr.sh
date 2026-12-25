@@ -20,9 +20,115 @@ fail() { printf '\nNot installed: %s\n' "$*" >&2; finish 1; }
 
 [ "$(id -u)" != 0 ] || fail "run this as your normal user, without sudo."
 
+steam_list() { python3 - "$1" 2>/dev/null <<'__WCV_END__'
+# Finds this app's entries in Steam's list of non-Steam games (shortcuts.vdf).
+#   count: print how many   tidy: keep one   remove: keep none
+# tidy and remove print how many they took out. Prints "?" if the list can't be read safely.
+import glob, os, shutil, struct, sys
+
+OURS = ("/.local/share/wifi-congestion-vr/run.sh", "/applications/wifi-congestion-vr.desktop")
+
+
+def parse(b):
+    """Steam's binary format: a type byte, a name, then the value. 8 ends a group."""
+    pos = 0
+
+    def text():
+        nonlocal pos
+        end = b.index(b"\0", pos)
+        out, pos = b[pos:end], end + 1
+        return out
+
+    def group():
+        nonlocal pos
+        out = []
+        while True:
+            kind = b[pos]
+            pos += 1
+            if kind == 8:
+                return out
+            name = text()
+            if kind == 0:
+                value = group()
+            elif kind == 1:
+                value = text()
+            elif kind in (2, 7):
+                size = 4 if kind == 2 else 8
+                value, pos = b[pos:pos + size], pos + size
+            else:
+                raise ValueError("unknown type")
+            out.append((kind, name, value))
+    out = group()
+    if b[pos:]:
+        raise ValueError("extra data")
+    return out
+
+
+def dump(items):
+    out = b""
+    for kind, name, value in items:
+        out += bytes([kind]) + name + b"\0" + (dump(value) if kind == 0 else value + b"\0" if kind == 1 else value)
+    return out + b"\x08"
+
+
+def ours(entry):
+    fields = {n.lower(): v for k, n, v in entry[2] if k == 1}
+    return any(o.encode() in fields.get(f, b"") for f in (b"exe", b"shortcutpath", b"launchoptions") for o in OURS)
+
+
+def played(entry):
+    return max([struct.unpack("<I", v)[0] for k, n, v in entry[2] if k == 2 and n.lower() == b"lastplaytime"] or [0])
+
+
+def main(job):
+    paths = {os.path.realpath(p) for r in ("~/.local/share/Steam", "~/.steam/steam", "~/.steam/root")
+             for p in glob.glob(os.path.expanduser(r + "/userdata/*/config/shortcuts.vdf"))}
+    total, unsure = 0, False
+    for path in sorted(paths):
+        try:
+            with open(path, "rb") as f:
+                raw = f.read()
+            if not raw:
+                continue
+            tree = parse(raw)
+            # Only touch a file that this can write back exactly as it was.
+            if dump(tree) != raw or len(tree) != 1 or tree[0][0] != 0 or any(e[0] != 0 for e in tree[0][2]):
+                raise ValueError("unexpected layout")
+            entries = tree[0][2]
+            mine = [e for e in entries if ours(e)]
+            if job == "count":
+                total += len(mine)
+                continue
+            keep = max(mine, key=played) if mine and job == "tidy" else None
+            left = [e for e in entries if not ours(e) or e is keep]
+            if len(left) == len(entries):
+                continue
+            new = dump([(0, tree[0][1], [(0, str(i).encode(), e[2]) for i, e in enumerate(left)])])
+            shutil.copy2(path, path + ".wcv-backup")
+            tmp = path + ".wcv-tmp"
+            with open(tmp, "wb") as f:
+                f.write(new)
+            shutil.copymode(path, tmp)
+            os.replace(tmp, path)
+            total += len(entries) - len(left)
+        except (OSError, ValueError, IndexError):
+            unsure = True
+    print("?" if unsure and not total else total)
+
+
+main(sys.argv[1])
+__WCV_END__
+}
+STEAM_RESTART="Restart the headset to see the change in Steam. If an old entry is still there, select it in Steam, then Manage > Remove non-Steam game."
+
 if [ "${1:-}" = "--uninstall" ]; then
   rm -rf "$DIR" "$DESKTOP" "$HOME/.var/app/$CHROMIUM/config/$APP"
-  say "Removed. Chromium was left installed. If the app is in your Steam library, remove it there too."
+  say "Removed. Chromium was left installed."
+  case "$(steam_list remove)" in
+    0) ;;
+    [1-9]*) echo "Also removed from your Steam library. $STEAM_RESTART" ;;
+    *) echo "Steam's list couldn't be read. If the app is in your Steam library, select it there, then Manage > Remove non-Steam game." ;;
+  esac
   finish 0
 fi
 
@@ -69,7 +175,7 @@ if you press Update now.
 import argparse, bisect, glob, json, os, re, shutil, socket, statistics, subprocess, sys, tempfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.7"
+VERSION = "1.7.1"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
@@ -2186,10 +2292,14 @@ if ! python3 "$DIR/server.py" --check; then
   say "The app is installed, but this first scan failed. The message above says why."
 fi
 
-ADDED=""
-if command -v steamos-add-to-steam >/dev/null && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
-  steamos-add-to-steam "$DESKTOP" >/dev/null 2>&1 && ADDED=1
-fi
+# Add it to Steam only the first time. Steam would happily list it again on every update.
+ADDED=""; TIDIED=$(steam_list tidy); IN_STEAM=$(steam_list count)
+case "$IN_STEAM" in
+  [1-9]*) ADDED=1 ;;
+  *) if [ -z "$OLD" ] && command -v steamos-add-to-steam >/dev/null && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+       steamos-add-to-steam "$DESKTOP" >/dev/null 2>&1 && ADDED=1
+     fi ;;
+esac
 NEW=$(python3 "$DIR/server.py" --version)
 if [ -n "$OLD" ] && [ "$OLD" != "$NEW" ]; then say "Updated from version $OLD to $NEW. If the app was open, close it first."; else say "Version $NEW."; fi
 say "Installed. Open \"Wi-Fi Congestion VR\" from the desktop's application menu, then press Enter VR."
@@ -2198,4 +2308,8 @@ if [ -n "$ADDED" ]; then
 else
   echo "To have it in your Steam library: in Steam, choose Games > Add a Non-Steam Game and tick it."
 fi
+case "$TIDIED" in
+  1) say "Removed a duplicate entry from your Steam library. $STEAM_RESTART" ;;
+  [1-9]*) say "Removed $TIDIED duplicate entries from your Steam library. $STEAM_RESTART" ;;
+esac
 finish 0

@@ -39,6 +39,8 @@ The installer adds or updates Chromium (157 or newer) from Flathub if needed, in
 bash <(curl -fsSL https://raw.githubusercontent.com/owca6666/wifi-congestion-vr/main/install-wifi-congestion-vr.sh) --uninstall
 ```
 
+This also takes it out of your Steam library. Steam shows the change after you restart the headset.
+
 ## What it does
 
 ### See the networks around you

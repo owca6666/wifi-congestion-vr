@@ -26,9 +26,22 @@ fail() { printf '\nNot installed: %s\n' "$*" >&2; finish 1; }
 
 [ "$(id -u)" != 0 ] || fail "run this as your normal user, without sudo."
 
+steam_list() { python3 - "$1" 2>/dev/null <<'__WCV_END__'
+H
+cat src/steam_list.py >> $O
+cat >> $O <<'H'
+__WCV_END__
+}
+STEAM_RESTART="Restart the headset to see the change in Steam. If an old entry is still there, select it in Steam, then Manage > Remove non-Steam game."
+
 if [ "${1:-}" = "--uninstall" ]; then
   rm -rf "$DIR" "$DESKTOP" "$HOME/.var/app/$CHROMIUM/config/$APP"
-  say "Removed. Chromium was left installed. If the app is in your Steam library, remove it there too."
+  say "Removed. Chromium was left installed."
+  case "$(steam_list remove)" in
+    0) ;;
+    [1-9]*) echo "Also removed from your Steam library. $STEAM_RESTART" ;;
+    *) echo "Steam's list couldn't be read. If the app is in your Steam library, select it there, then Manage > Remove non-Steam game." ;;
+  esac
   finish 0
 fi
 
@@ -96,10 +109,14 @@ if ! python3 "$DIR/server.py" --check; then
   say "The app is installed, but this first scan failed. The message above says why."
 fi
 
-ADDED=""
-if command -v steamos-add-to-steam >/dev/null && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
-  steamos-add-to-steam "$DESKTOP" >/dev/null 2>&1 && ADDED=1
-fi
+# Add it to Steam only the first time. Steam would happily list it again on every update.
+ADDED=""; TIDIED=$(steam_list tidy); IN_STEAM=$(steam_list count)
+case "$IN_STEAM" in
+  [1-9]*) ADDED=1 ;;
+  *) if [ -z "$OLD" ] && command -v steamos-add-to-steam >/dev/null && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+       steamos-add-to-steam "$DESKTOP" >/dev/null 2>&1 && ADDED=1
+     fi ;;
+esac
 NEW=$(python3 "$DIR/server.py" --version)
 if [ -n "$OLD" ] && [ "$OLD" != "$NEW" ]; then say "Updated from version $OLD to $NEW. If the app was open, close it first."; else say "Version $NEW."; fi
 say "Installed. Open \"Wi-Fi Congestion VR\" from the desktop's application menu, then press Enter VR."
@@ -108,6 +125,10 @@ if [ -n "$ADDED" ]; then
 else
   echo "To have it in your Steam library: in Steam, choose Games > Add a Non-Steam Game and tick it."
 fi
+case "$TIDIED" in
+  1) say "Removed a duplicate entry from your Steam library. $STEAM_RESTART" ;;
+  [1-9]*) say "Removed $TIDIED duplicate entries from your Steam library. $STEAM_RESTART" ;;
+esac
 finish 0
 H
 chmod +x $O
