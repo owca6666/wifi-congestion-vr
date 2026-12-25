@@ -2,9 +2,10 @@
 
 Run from the repo root: PATH=$PWD/test/bin:$PATH python3 test/test_page.py
 """
-import base64,os,subprocess,sys,time
+import base64,os,subprocess,sys,tempfile,time
 from playwright.sync_api import sync_playwright
-srv=subprocess.Popen([sys.executable,"src/server.py","--no-browser"]);time.sleep(1)
+HOME=tempfile.mkdtemp();LOG=HOME+"/.local/share/Steam/logs/vrlink.txt";os.makedirs(os.path.dirname(LOG));open(LOG,"w").write("old\n")
+srv=subprocess.Popen([sys.executable,"src/server.py","--no-browser"],env=dict(os.environ,HOME=HOME));time.sleep(1)
 MOCK="""
 (()=>{const I=()=>({x:0,y:0,z:0});
 const M=(x,y,z,yaw=0,pitch=0)=>{const c=Math.cos(yaw),s=Math.sin(yaw),e=Math.cos(pitch),g=Math.sin(pitch);
@@ -56,7 +57,7 @@ try:
     const at=place({p:[1.3,0,-.7],yaw:.8});let e=0;m.t.forEach(([x,z],i)=>{const w=xf(at,[x,0,z],1);e=Math.max(e,Math.hypot(w[0]-cmp.pts[i].x,w[2]-cmp.pts[i].z))});
     const o=[...tiles.values()];saveMap(pose);startCompare(maps[0],pose);const e2=Math.max(...o.map((t,i)=>Math.hypot(cmp.pts[i].x-t.i*CELL,cmp.pts[i].z-t.j*CELL)));cmp=null;return [e,e2]})()""");ck("line up",max(err)<.02,err)
   a.evaluate("for(let i=0;i<6;i++)saveMap({p:[0,0,0],yaw:0});act('page:saves')");ck("keeps five",a.evaluate("maps.length")==5);desk(a,"d_saves5");a.evaluate("while(maps.length)act('delete')");ck("delete",a.evaluate("[maps.length,page].join()")=="0,")
-  a.evaluate("act('tab:pc')");desk(a,"d_pc");a.evaluate("act('page:rec')");desk(a,"d_rec");a.evaluate("act('tab:more')");desk(a,"d_more")
+  a.evaluate("act('tab:pc')");desk(a,"d_pc");a.evaluate("act('page:rec')");desk(a,"d_rec");a.evaluate("act('page:recd')");desk(a,"d_mom1");a.evaluate("act('mnext')");desk(a,"d_mom2");a.evaluate("act('mprev');act('mprev')");desk(a,"d_mom4");ck("steps round",a.evaluate("moment")==3);a.evaluate("act('tab:more')");desk(a,"d_more")
   for k in range(5):a.evaluate("tour=%d;rebuild()"%k);desk(a,"d_tour%d"%k)
   a.evaluate("act('upno');S.pc.freq=5975;S.pc.centre=5985;S.pc.width=80;S.pc.channel=5;rebuild()");print("80",a.evaluate("[pcOptions().list.map(x=>x.ch),pcOptions().best.ch,pcOptions().move]"))
   for js in ("S.pc.freq=null","S.pc.freq=5180","S.pc=null","S.aps=[];link=null"):
@@ -79,9 +80,21 @@ try:
   v.evaluate("H.pitch=-.6");v.wait_for_timeout(300);v.screenshot(path="test/xrmap.png")
   press(v,"save",4600);ck("saved in VR",v.evaluate("maps.length")==1,v.evaluate("JSON.stringify(maps[0].pose)"))
   press(v,"small",400);ck("small, no left hand",v.evaluate("isSmall()&&!wrist"));v.evaluate("SS.inputSources.push({handedness:'left',targetRayMode:'tracked-pointer',targetRaySpace:'ray',gripSpace:'grip'})")
-  v.evaluate("(()=>{const o=SS.fr.bind(SS);SS.fr=()=>{const f=o(),g=f.getPose;f.getPose=(s,r)=>{if(s!=='grip')return g(s,r);const p=g(s,r),c=Math.cos(H.yaw),n=Math.sin(H.yaw),m=p.transform.matrix.slice();m[12]=H.x-n*.4-c*.15;m[13]=H.y-.4;m[14]=H.z-c*.4+n*.15;return {transform:{matrix:m}}};return f}})()")
+  v.evaluate("(()=>{const o=SS.fr.bind(SS);SS.fr=()=>{const f=o(),g=f.getPose;f.getPose=(s,r)=>{if(s!=='grip')return g(s,r);const p=g(s,r),c=Math.cos(H.yaw),n=Math.sin(H.yaw),m=new Float32Array([c,0,-n,0,0,1,0,0,n,0,c,0,0,0,0,1]);m[12]=H.x-n*.4-c*.15;m[13]=H.y-.4;m[14]=H.z-c*.4+n*.15;return {transform:{matrix:m}}};return f}})()")
   v.wait_for_timeout(400);ck("on the wrist",v.evaluate("!!wrist"));v.evaluate("H.pitch=-.5");v.wait_for_timeout(300);v.screenshot(path="test/wrist.png");desk(v,"d_small")
-  m0=v.evaluate("metric");press(v,"metric");ck("wrist button works",v.evaluate("metric")!=m0);press(v,"small");ck("big again",v.evaluate("!isSmall()"));v.evaluate("SS.inputSources.pop()")
+  m0=v.evaluate("metric");press(v,"metric");ck("wrist button works",v.evaluate("metric")!=m0);
+  # move the wrist menu with the other hand; it must then follow the left hand and be remembered
+  v.evaluate(aim,"metric");v.evaluate(aim,"metric")
+  where="wrist&&[...wrist.c]";spoint="""([x,y])=>{const z=deskSize(),k=deskPlane(),q=add(add(k.c,k.r,(x/z.pw-.5)*z.w),k.u,(.5-y/z.ph)*z.h),d=norm(sub(q,[H.x+.1,H.y-.2,H.z]));C.yaw=Math.atan2(-d[0],-d[2]);C.pitch=Math.asin(d[1])}"""
+  sfire="""t=>{const e=new Event(t);e.frame=SS.fr();e.inputSource=SS.inputSources[0];SS.dispatchEvent(e)}"""
+  for name,xy,on,off in (("bar",[320,461],"selectstart","selectend"),("grip",[300,120],"squeezestart","squeezeend")):
+    v.evaluate(spoint,xy);v.wait_for_timeout(250);b0=v.evaluate(where);v.evaluate(sfire,on);v.wait_for_timeout(250);held=v.evaluate(where);v.evaluate("C.yaw-=.35;C.pitch-=.2");v.wait_for_timeout(350)
+    if name=="bar":v.screenshot(path="test/wristgrab.png")
+    v.evaluate(sfire,off);v.wait_for_timeout(200);c1=v.evaluate(where);v.evaluate("C.yaw+=.2");v.wait_for_timeout(250);c2=v.evaluate(where)
+    dist=lambda a,b:sum((x-y)**2 for x,y in zip(a,b))**.5
+    ck("move small menu by "+name,dist(b0,held)<.02 and dist(b0,c1)>.05 and dist(c1,c2)<.001,[b0,held,c1,c2])
+  v.evaluate("H.x+=1");v.wait_for_timeout(300);c3=v.evaluate(where);ck("follows the hand",abs(dist(c1,c3)-1)<.05,[c1,c3]);v.evaluate("H.x-=1");v.wait_for_timeout(200)
+  ck("remembered on the hand",v.evaluate("goodSpot(memory('wrist'))"));p0=v.evaluate("panel");desk(v,"d_small");press(v,"small");ck("big menu not moved by it",v.evaluate("panel")==p0);ck("big again",v.evaluate("!isSmall()"));v.evaluate("SS.inputSources.pop()")
   press(v,"tab:net")
   point="""([x,y])=>{const k=deskPlane(),q=add(add(k.c,k.r,(x/DW-.5)*dw),k.u,(.5-y/DH)*dh),w=xf(place(desk),q,1),d=norm(sub(w,[H.x+.1,H.y-.2,H.z]));C.yaw=Math.atan2(-d[0],-d[2]);C.pitch=Math.asin(d[1])}"""
   fire="""t=>{const e=new Event(t);e.frame=SS.fr();e.inputSource=SS.inputSources[0];SS.dispatchEvent(e)}"""
@@ -93,9 +106,9 @@ try:
     ck("grab "+name,max(abs(x-y) for x,y in zip(b0,held))<.02 and max(abs(x-y) for x,y in zip(b0,after))>.2 and v.evaluate(at)==after and v.evaluate("tab")=="net")
   want=v.evaluate("panel");press(v,"room",1200);ck("switch to room view",v.evaluate("see&&!!xr&&SS.k==='immersive-ar'"));ck("keeps menu place, no guide again",max(abs(x-y) for x,y in zip(want,v.evaluate("panel")))<.01 and v.evaluate("tour")==-1)
   press(v,"tab:map");press(v,"page:saves");press(v,"compare",300);ck("later session asks to line up",v.evaluate("count&&count.why")=="line up");v.wait_for_timeout(4500);ck("then compares",v.evaluate("!!cmp"));press(v,"stopcmp")
-  press(v,"centre");ck("recentre",v.evaluate("panel.join()===DESK0.join()"))
+  press(v,"centre");ck("recentre",v.evaluate("panel.join()===DESK0.join()&&wristAt===null&&!memory('wrist')"))
   # stutter recorder, on the simulated radio
-  press(v,"tab:pc");press(v,"page:rec");press(v,"recstart",7500);ck("recording",v.evaluate("rec.on&&rec.secs>=3&&rec.events"),v.evaluate("JSON.stringify([rec.secs,rec.typical,rec.source,rec.buckets.length])"));press(v,"recstop",2000);ck("stopped",not v.evaluate("rec.on"))
+  press(v,"tab:pc");press(v,"page:rec");press(v,"recstart",4000);open(LOG,"a").write(time.strftime("%a %b %d %Y %H:%M:%S")+".100000 [Info] - frame 7 was entirely dropped\n");v.wait_for_timeout(4000);ck("recording",v.evaluate("rec.on&&rec.secs>=3&&rec.events&&rec.log"),v.evaluate("JSON.stringify([rec.secs,rec.typical,rec.source,rec.buckets.length])"));press(v,"recstop",2000);ck("stopped",not v.evaluate("rec.on"))
   press(v,"exit");ck("exit",v.evaluate("xr===null"))
   r=pg(1800,900,True);r.add_init_script(seen);r.goto("file://"+os.path.abspath("src/index.html"));r.wait_for_timeout(1500)
   r.evaluate("(()=>{const o=gl.clearColor.bind(gl);window.dimSeen=[];gl.clearColor=(x,y,z,a)=>{if(see){dimSeen.push(a);const k=.75*(1-a);o(x+k,y+k,z+k,1)}else o(x,y,z,a)}})()")

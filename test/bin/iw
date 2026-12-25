@@ -2,8 +2,9 @@
 case "$*" in
 event) while :; do sleep 3; echo "wlan0 (phy #0): scan started"; sleep 2; echo "wlan0 (phy #0): scan finished: 2412,"; done;;
 dev) printf 'phy#0\n\tInterface wlanap\n\t\tifindex 5\n\t\taddr 02:00:00:00:00:77\n\t\tssid frame_x\n\t\ttype AP\n\t\tchannel 37 (6135 MHz), width: 160 MHz, center1: 6185 MHz\n\tInterface wlan0\n\t\taddr 02:00:00:00:00:78\n\t\ttype managed\n\t\tchannel 36 (5180 MHz), width: 80 MHz, center1: 5210 MHz\n';;
-*"station dump") printf 'Station 02:00:00:00:00:99 (on wlanap)\n\tsignal: -40 dBm\n';;
+*"station dump") printf 'Station 02:00:00:00:00:99 (on wlanap)\n\tsignal: -40 dBm\n\trx bitrate:\t1200.9 MBit/s 160MHz\n';;
 *"scan dump") printf 'BSS aa:bb:cc:00:00:01(on wlan0) -- associated\n\tlast seen: 99.1s [boottime]\n\tfreq: 5180.0\n\tsignal: -48.00 dBm\n\tlast seen: 40 ms ago\n\tSSID: Home: Loft\n\tBSS Load:\n\t\t * station count: 7\n\t\t * channel utilisation: 102/255\n\tHT operation:\n\t\t * primary channel: 36\n\t\t * secondary channel offset: above\n\tVHT operation:\n\t\t * channel width: 1 (80 MHz)\n\t\t * center freq segment 1: 42\n\t\t * center freq segment 2: 50\n\tWMM: x\nBSS aa:bb:dd:00:00:02(on wlan0)\n\tfreq: 2437\n\tsignal: -67.00 dBm\n\tlast seen: 400 ms ago\n\tSSID: Neighbour\n\tHT operation:\n\t\t * secondary channel offset: below\nBSS aa:bb:ff:00:00:09(on wlan0)\n\tfreq: 2412\n\tsignal: -80.00 dBm\n\tlast seen: 900 ms ago\n\tSSID: iwonly\n';;
+"dev wlanap survey dump") n=$(date +%s%3N); a=$((n%100000000)); printf 'Survey data from wlanap\n\tfrequency:\t\t\t6135 MHz [in use]\n\tchannel active time:\t\t%d ms\n\tchannel busy time:\t\t%d ms\n\tchannel receive time:\t\t%d ms\n\tchannel transmit time:\t\t%d ms\n' $a $((a/2)) $((a/4)) $((a/20));;
 *"survey dump") printf 'Survey data from wlan0\n\tfrequency:\t\t\t5180 MHz [in use]\n\tnoise:\t\t\t\t-95 dBm\n\tchannel active time:\t\t1000 ms\n\tchannel busy time:\t\t420 ms\nSurvey data from wlan0\n\tfrequency:\t\t\t2437 MHz\n\tnoise:\t\t\t\t-93 dBm\n';;
 *link) printf 'Connected to aa:bb:cc:00:00:01 (on wlan0)\n\tSSID: Home\n\tfreq: 5180.0\n\tsignal: -%s dBm\n' $((45 + RANDOM%5));;
 esac

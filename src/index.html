@@ -73,10 +73,15 @@ function nameOf(a){
   const k=a.ssid||a.bssid;if(!numbers.has(k))numbers.set(k,numbers.size+1);return "Network "+numbers.get(k);
 }
 function demoRec(){
-  const buckets=[];for(let i=0;i<220;i++){const w=Math.sin(i*.9)*6+Math.sin(i*.37)*5,scan=i%44>38&&i>20,dip=(scan&&i%88<44)||i===130||i===131;
-    buckets.push([dip?55+w:128+w,dip?80+w:150+w,scan?1:0,dip?1:0])}
-  return {on:false,when:Date.now()/1000-4000,secs:1440,events:true,source:"pc",typical:150,buckets,
-    dips:[{t:280,secs:9,cause:"scan"},{t:850,secs:3,cause:"weak"},{t:860,secs:10,cause:"scan"}]};
+  const buckets=[],E=o=>({abort:0,retry:0,dropped:0,stuck:0,audio:0,speed:92,sig:-46,rate:1200,scan:false,others:9,cpu:48,home:.4,hot:false,gap:null,...o});
+  const moments=[{t:288,secs:9,cause:"scan",sure:true,seen:true,e:E({speed:38,scan:true,abort:3,retry:14,gap:210})},
+    {t:612,secs:2,cause:"weak",sure:true,seen:true,e:E({speed:51,sig:-73,rate:410,abort:1,retry:6})},
+    {t:864,secs:10,cause:"scan",sure:true,seen:true,e:E({speed:41,scan:true,abort:2,retry:9,gap:180})},
+    {t:1130,secs:4,cause:"pc",sure:true,seen:false,e:E({speed:22})}];
+  for(let i=0;i<220;i++){const t=i*1440/220,w=Math.sin(i*.9)*6+Math.sin(i*.37)*5,m=moments.find(m=>m.t<t+6.6&&m.t+m.secs>t);
+    buckets.push([m?150*m.e.speed/100:128+w,m?150*m.e.speed/100+15:150+w,i%44===0&&i>40||m&&m.cause==="scan"?1:0,m?1:0])}
+  return {on:false,when:Date.now()/1000-4000,secs:1440,events:true,log:true,source:"pc",typical:150,buckets,moments,total:4,repaired:23,
+    norm:{speed:150,sig:-46,gap:16,rate:1200,others:9,cpu:48,home:.3,hot:0}};
 }
 function demoState(){
   const A=(ssid,freq,width,centre,dbm,util,stations,inuse)=>({ssid,bssid:"02:00:"+((freq*7+dbm*-13)%89+10)+":"+(ssid.length+10)+":"+(-dbm)+":0"+(inuse?1:2),
@@ -209,7 +214,7 @@ async function pollLag(){
   setTimeout(pollLag,400);
 }
 async function pollRec(){
-  if(!demo&&loaded&&tab==="pc"&&page==="rec")try{rec=await call("api/rec");dirty=true}catch(e){}
+  if(!demo&&loaded&&tab==="pc"&&page.startsWith("rec")&&(page==="rec"||!rec))try{rec=await call("api/rec");dirty=true}catch(e){}
   setTimeout(pollRec,1500);
 }
 async function act(id){
@@ -219,6 +224,8 @@ async function act(id){
   if(id.startsWith("page:"))page=id.slice(5);
   if(id.startsWith("pick:"))picked=+id.slice(5);
   if(id==="clear")tiles.clear();
+  if(id==="mprev"||id==="mnext"){const n=rec.moments.length;moment=(moment+(id==="mnext"?1:n-1))%n}
+  if(id==="recstart")moment=0;
   if(id==="names"){hideNames=!hideNames;remember("hideNames",hideNames)}
   if(id==="small")small=!small;
   if(id==="tour")tour=0;
@@ -235,7 +242,7 @@ async function act(id){
     if(!see){toAR=true;xr.end();return}
     if(mode==="map"){mapDim=1-mapDim;remember("mapDim",mapDim)}else{dimStep=(dimStep+1)%3;remember("dim",dimStep)}
   }
-  if(id==="centre"){wantCentre=true;panel=[...DESK0];look=null;try{localStorage.removeItem("desk")}catch(e){}}
+  if(id==="centre"){wantCentre=true;panel=[...DESK0];look=null;wristAt=null;try{localStorage.removeItem("desk");localStorage.removeItem("wrist")}catch(e){}}
   if(id==="exit"&&xr)xr.end();
   if(id==="demo")useDemo();
   if((id==="scan"||id==="pause")&&!demo)try{S=await call(id==="scan"?"api/scan":S.paused?"api/resume":"api/pause",true)}catch(e){}
@@ -539,26 +546,63 @@ function drawMap(dim){
   const row=[["metric",L?"Show signal":"Show latency"],["save","Save map"]];if(maps.length)row.push(["page:saves","Compare"]);row.push(["clear","Clear map"]);
   buttonRow(row,540);
 }
+/* what each cause means, and what to do about it */
+const CAUSES={
+  scan:["The headset was scanning for Wi-Fi","SteamOS does this by itself. A stronger home Wi-Fi signal may make it scan less often."],
+  weak:["The signal dropped","Put the PC adapter in the open, where it can see the headset, and keep your body out of the way."],
+  busy:["Other networks were using the channel","Press PC channel to find a quieter one."],
+  download:["The headset was downloading something","Pause downloads and updates on the headset while you play."],
+  decoder:["The headset's video decoder got stuck","Try a lower bitrate in the streaming settings. If it keeps happening, restart the headset."],
+  hot:["The headset was hot or overloaded","Close other apps on the headset, and let it cool down."],
+  loss:["Video data was lost on the way","Signal was fine, so this looks like brief interference. Try another PC channel or USB port."],
+  pc:["The PC sent less video","Look at the PC: a loading screen, the game or the graphics card. No video was lost over Wi-Fi."],
+  unknown:["No clear cause","Nothing stood out on the headset. It could be brief interference, the PC or the game."]};
+const clock=t=>Math.floor(t/60)+":"+String(Math.floor(t%60)).padStart(2,"0");
+let moment=0;
+function drawTimeline(q,y,h,sel){
+  const top=Math.max(20,...q.buckets.map(b=>b[1]))*1.1,w=1104/Math.max(q.buckets.length,60);
+  dx.fillStyle="#16263a";dx.fillRect(48,y,1104,h);
+  q.buckets.forEach((b,i)=>{const x=48+i*w,k=(h-10)*b[b[3]?0:1]/top;dx.fillStyle=b[3]?"#ec4b4f":"#4d8fc4";dx.fillRect(x,y+h-k,Math.max(1.5,w-.8),k);if(b[2]){dx.fillStyle="#f2b233";dx.fillRect(x,y+h+4,w+.5,10)}});
+  if(sel&&q.secs){const x=48+1104*Math.min(1,(sel.t+sel.secs/2)/q.secs)*Math.min(1,q.buckets.length/60);dx.fillStyle="#ffffff";dx.fillRect(x-2,y-8,4,h+8);dx.beginPath();dx.moveTo(x-14,y-22);dx.lineTo(x+14,y-22);dx.lineTo(x,y-4);dx.fill()}
+}
+function drawMoment(dim){
+  const q=rec,m=q.moments[moment=clamp(moment,0,q.moments.length-1)],e=m.e,n=q.norm||{},[title,fix]=CAUSES[m.cause];
+  text("Stutter "+(moment+1)+" of "+q.moments.length+",  "+clock(m.t)+" into the recording",48,64,32,dim,600);
+  drawTimeline(q,100,70,m);
+  text((m.cause==="unknown"?"":m.sure?"Very likely: ":"Possibly: ")+title,48,238,40,"#ffffff",600,1104);
+  wrap(fix,48,284,29,1104,"#eaf1f7");
+  const bad="#f2b233",L=[["Lasted",m.secs+" s",0],["Stream speed",e.speed+"% of normal",e.speed<60]];
+  if(q.log)L.push(["Video lost",e.abort+e.dropped?(e.abort+e.dropped===1?"once":(e.abort+e.dropped)+" times"):e.retry?"repaired in time":"none",e.abort+e.dropped],["Video decoder",e.stuck?"got stuck":"fine",e.stuck]);
+  if(e.gap)L.push(["Data paused for",e.gap+" ms",1]);
+  if(e.sig!=null)L.push(["Signal",Math.round(e.sig)+" dBm"+(n.sig!=null&&Math.abs(n.sig-e.sig)>=3?", usually "+Math.round(n.sig):""),m.cause==="weak"]);
+  if(q.events)L.push(["Headset scanning",e.scan?"yes":"no",e.scan]);
+  if(e.others!=null)L.push(["Others on channel",e.others+"%"+(n.others!=null&&Math.abs(n.others-e.others)>=5?", usually "+Math.round(n.others)+"%":""),m.cause==="busy"]);
+  if(e.home!=null)L.push(["Downloads",Math.round(e.home)+" Mbit/s",m.cause==="download"]);
+  if(e.cpu!=null)L.push(["Headset load",e.cpu+"%"+(e.hot?", slowed by heat":""),m.cause==="hot"]);
+  L.slice(0,10).forEach(([k,v,hot],i)=>{const x=48+(i%2)*560,y=370+(i>>1)*35;text(k,x,y,28,dim);text(v,x+260,y,28,hot?bad:"#ffffff",600,290)});
+  buttonRow([["mprev","Previous"],["mnext","Next"],["page:rec","Back"]],540);
+}
 function drawRecorder(dim){
   const q=rec,min=t=>t<60?t+" s":Math.round(t/60)+" min",row=[["page:","PC channel"],q&&q.on?["recstop","Stop"]:["recstart",q&&q.when?"Record again":"Start recording"]];
   text("Stutter recorder",48,84,44,"#ffffff",600);
   if(q&&q.when&&(q.on||q.buckets.length)){
+    const M=q.moments||[],total=q.total||M.length;
     text((q.on?"Recording: ":"Last recording: ")+min(q.secs)+(q.typical?", usually "+q.typical+" Mbit/s":"")+(q.typical&&q.source==="home"?" over home Wi-Fi":""),48,132,30,q.on?"#5ef0c0":dim,600,1100);
-    const top=Math.max(20,...q.buckets.map(b=>b[1]))*1.1,w=1104/Math.max(q.buckets.length,60);
-    dx.fillStyle="#16263a";dx.fillRect(48,160,1104,170);
-    q.buckets.forEach((b,i)=>{const x=48+i*w,h=160*b[b[3]?0:1]/top;dx.fillStyle=b[3]?"#ec4b4f":"#4d8fc4";dx.fillRect(x,330-h,Math.max(1.5,w-.8),h);if(b[2]){dx.fillStyle="#f2b233";dx.fillRect(x,334,w+.5,12)}});
-    [["#4d8fc4","Stream speed"],["#ec4b4f","Slowed down"],["#f2b233","Headset scanning"]].forEach(([c,t],i)=>{dx.fillStyle=c;dx.fillRect(48+i*290,366,24,24);text(t,82+i*290,388,28,dim)});
-    const n=k=>q.dips.filter(d=>d.cause===k).length,times=(k,t)=>(k===1?"Once ":k+" times ")+t,L=[];
+    drawTimeline(q,156,140);
+    [["#4d8fc4","Stream speed"],["#ec4b4f","Stutter"],["#f2b233","Headset scanning"]].forEach(([c,t],i)=>{dx.fillStyle=c;dx.fillRect(48+i*290,326,24,24);text(t,82+i*290,348,28,dim)});
+    const L=[];
     if(!q.typical)L.push(q.on?"No PC stream seen yet. Start one and leave this app open.":"No PC stream was running, so there's nothing to judge.");
-    else if(!q.dips.length)L.push(q.on?"No slowdowns so far.":"No slowdowns seen. If it stuttered, look at the PC or the game.");
+    else if(!M.length)L.push(q.on?"No stutters so far.":"No stutters seen. If you felt some, look at the PC or the game.");
     else{
-      if(n("scan"))L.push(times(n("scan"),"while the headset was scanning for Wi-Fi."));
-      if(n("weak"))L.push(times(n("weak"),"when the signal dropped: check for something in the way."));
-      if(n("other"))L.push(times(n("other"),"with normal signal: interference, the PC or the game."));
-      if(!q.events)L.push("The headset's own scans couldn't be tracked this time.");
+      const by={};M.forEach(m=>by[m.cause]=(by[m.cause]||0)+1);
+      Object.entries(by).sort((a,b)=>b[1]-a[1]).slice(0,3).forEach(([k,n])=>L.push(n+" ×  "+CAUSES[k][0]));
+      row.push(["page:recd","See each one"]);
     }
-    L.slice(0,3).forEach((t,i)=>text(t,48,436+i*42,31,"#eaf1f7",400,1100));
-  }else wrap("Finds out why PC streaming stutters. Press Start recording, then play from your PC as usual and leave this app open in the background. When you come back, you'll see each slowdown and what your Wi-Fi was doing.",48,150,34,1090,dim);
+    if(q.typical&&!q.log&&q.secs>20)L.push("The headset's streaming log wasn't available, so causes are less certain.");
+    else if(q.typical&&!M.length&&q.repaired)L.push("Lost data was repaired in time "+q.repaired+" times.");
+    L.slice(0,4).forEach((t,i)=>text(t,48,404+i*42,32,"#eaf1f7",i?400:600,1100));
+    if(M.length)text(total+(total===1?" stutter":" stutters"),1152-150,84,32,"#ffffff",600);
+  }else wrap("Finds out why PC streaming stutters. Press Start recording, then play from your PC as usual and leave this app open in the background. When you come back, you'll see each stutter and what caused it.",48,150,34,1090,dim);
   buttonRow(row,540);
 }
 function drawMore(dim){
@@ -582,13 +626,15 @@ function drawTour(){
   if(tour===3){dx.strokeStyle="#4a6480";dx.lineWidth=6;dx.beginPath();dx.roundRect(400,420,400,210,24);dx.stroke();dx.fillStyle="#5ef0c0";dx.beginPath();dx.roundRect(490,650,220,46,23);dx.fill()}
   buttonRow(last?[["upno","No thanks"],["upyes","Yes, check"]]:[["tourskip","Skip"],["tournext","Next"]],760);
 }
-function drawSmall(){ // wrist-sized: one reading, two buttons
+function drawSmall(){ // wrist-sized: one reading, two buttons, a bar to move it
   dx.fillStyle="#0e1826";dx.strokeStyle="#4a6480";dx.lineWidth=6;dx.beginPath();dx.roundRect(3,3,SW-6,SH-6,36);dx.fill();dx.stroke();
   const me=mine();
   if(mode==="map"){dx.save();dx.beginPath();dx.rect(0,0,SW-20,SH);dx.clip();dx.translate(-10,-86);drawReading();dx.restore();
     text(count?"Look ahead: "+(count.shown||3):"Spots mapped: "+tiles.size,38,236,32,count?"#5ef0c0":DIMTEXT)}
   else{text(me?nameOf(me):"Not connected",38,80,44,"#5ef0c0",600,560);
     const v=me&&advise(bandOf(me.freq));if(me){text((link?link.dbm:me.dbm)+" dBm",38,164,64,"#ffffff",600);text("Channel "+me.channel+": "+verdict(v.l).toLowerCase(),38,228,34,DIMTEXT)}}
+  {const on=grab||hotBtn==="move";dx.fillStyle=on?"#5ef0c0":"#0e1826";dx.beginPath();dx.roundRect(SX,SH+12,SW-2*SX,58,29);dx.fill();dx.stroke();
+    dx.textAlign="center";text(grab?"Let go to place":"Hold to move",SW/2,SH+52,32,on?"#06231a":"#ffffff",600);dx.textAlign="left"}
   button("small","Bigger",30,274,280,116,40);
   if(mode==="map")button("metric",metric==="lag"?"Signal":"Latency",330,274,280,116,40);else button("tab:map","Room map",330,274,280,116,40);
 }
@@ -603,7 +649,8 @@ function buildDesk(){
   [["net","Networks"],["map","Room map"],["pc","PC link"],["more",u.new?"More •":"More"]].forEach(([k,t],i)=>button("tab:"+k,t,24+i*291,24,279,78,35,tab===k));
   dx.save();dx.translate(0,96);
   if(tab==="more")drawMore(dim);
-  else if(tab==="pc"&&page==="rec")drawRecorder(dim);
+  else if(tab==="pc"&&page==="recd"&&rec&&rec.moments&&rec.moments.length)drawMoment(dim);
+  else if(tab==="pc"&&page.startsWith("rec"))drawRecorder(dim);
   else if(noData){text("Can't scan for Wi-Fi",48,90,44,"#eaf1f7",600);wrap(S.error,48,150,32,1100,dim);if(!demo)buttonRow([["scan","Try again"],["demo","Show an example"]],540)}
   else if(!loaded||(!S.aps.length&&S.scanning))text("Scanning for networks. This takes up to 15 seconds.",48,90,34);
   else if(tab==="map")drawMap(dim);
@@ -655,11 +702,15 @@ function buildDesk(){
 }
 /* Where the desk sits, measured from your eyes: right, up, back. It always turns to face you. */
 const HX=330,DESK0=[0,-.76,-1];
-const SW=640,SH=420,sw=.26,NOWHERE={p:[0,0,0],yaw:0};
-let panel=[...DESK0],look=null,grab=null,wrist=null;
+const SW=640,SH=420,SF=496,SX=170,sw=.26,NOWHERE={p:[0,0,0],yaw:0};
+let panel=[...DESK0],look=null,grab=null,wrist=null,hand=null;
+/* where the small menu sits, measured from the left controller and turning with it; null is the usual place above it */
+const goodSpot=v=>Array.isArray(v)&&v.length===3&&v.every(Number.isFinite)&&Math.hypot(...v)<=.61;
+let wristAt=memory("wrist",null);if(!goodSpot(wristAt))wristAt=null;
+function wristPlace(head){const c=wristAt?xf(hand,wristAt,1):[hand[12],hand[13]+.17,hand[14]];return facing(c,head)}
 const isSmall=()=>small&&!!xr&&tour<0;
 const deskFrame=()=>isSmall()&&wrist?NOWHERE:desk; // the wrist panel is placed in room coordinates
-const deskSize=()=>isSmall()?{w:sw,h:sw*SH/SW,pw:SW,ph:SH}:{w:dw,h:dh,pw:DW,ph:DH};
+const deskSize=()=>isSmall()?{w:sw,h:sw*SF/SW,pw:SW,ph:SF}:{w:dw,h:dh,pw:DW,ph:DH};
 function facing(c,at){const n=norm(sub(at,c)),flat=Math.hypot(n[0],n[2]),r=flat>.08?[n[2]/flat,0,-n[0]/flat]:[1,0,0];return {c,r,u:cross(n,r)}}
 try{const v=JSON.parse(localStorage.getItem("desk"));if(Array.isArray(v)&&v.length===3&&v.every(Number.isFinite)&&Math.hypot(...v)<3)panel=v}catch(e){}
 function deskPlane(){
@@ -668,19 +719,25 @@ function deskPlane(){
 }
 /* The desk hangs off the controller at the spot where it was grabbed. */
 function startGrab(src,m){
-  const k=deskPlane(),c=xf(place(desk),k.c,1),d=sub(c,[m[12],m[13],m[14]]);
-  grab={src,at:[0,1,2].map(i=>m[i*4]*d[0]+m[i*4+1]*d[1]+m[i*4+2]*d[2])};desk.go=false;dirty=true;
+  const k=deskPlane(),c=xf(place(deskFrame()),k.c,1),d=sub(c,[m[12],m[13],m[14]]);
+  grab={src,wrist:!!(isSmall()&&wrist),at:[0,1,2].map(i=>m[i*4]*d[0]+m[i*4+1]*d[1]+m[i*4+2]*d[2])};desk.go=false;dirty=true;
 }
 function moveGrab(m,head,yaw){
   const ax=grab.src.gamepad&&grab.src.gamepad.axes,y=ax?(ax.length>3?ax[3]:ax[1])||0:0; // stick: nearer or further
-  if(Math.abs(y)>.2){const l=Math.hypot(...grab.at),k=clamp(l*(1-y*.02),.35,2.4)/l;grab.at=grab.at.map(v=>v*k)}
-  const c=xf(m,grab.at,1);c[1]=clamp(c[1],.25,2.6);
+  if(Math.abs(y)>.2){const l=Math.hypot(...grab.at)||.01,k=clamp(l*(1-y*.02),grab.wrist?.08:.35,2.4)/l;grab.at=grab.at.map(v=>v*k)}
+  const c=xf(m,grab.at,1);
+  if(grab.wrist){ // keep it within reach of the hand it belongs to
+    if(!hand)return;
+    let d=sub(c,[hand[12],hand[13],hand[14]]);const l=Math.hypot(...d);if(l>.6)d=d.map(v=>v*.6/l);
+    wristAt=[0,1,2].map(i=>hand[i*4]*d[0]+hand[i*4+1]*d[1]+hand[i*4+2]*d[2]);wrist=wristPlace(head);buildDeskMesh();return;
+  }
+  c[1]=clamp(c[1],.25,2.6);
   let v=sub(c,head);const l=Math.hypot(...v);
   if(l<.35)v=l>.01?v.map(x=>x*.35/l):[0,0,-.35];else if(l>2.5)v=v.map(x=>x*2.5/l);
   desk={p:[head[0],0,head[2]],yaw}; // measure from where you are now, so it opens in the same place next time
   const q=toLocal(desk,add(head,v),1);panel=[q[0],q[1]-ring.eye,q[2]];look=toLocal(desk,head,1);buildDeskMesh();
 }
-function endGrab(){if(!grab)return;grab=null;dirty=true;try{localStorage.setItem("desk",JSON.stringify(panel.map(v=>+v.toFixed(3))))}catch(e){}}
+function endGrab(){if(!grab)return;const w=grab.wrist;grab=null;dirty=true;if(w){remember("wrist",wristAt);return}try{localStorage.setItem("desk",JSON.stringify(panel.map(v=>+v.toFixed(3))))}catch(e){}}
 function buildDeskMesh(){const d=deskPlane(),z=deskSize(),P=(s,t)=>add(add(d.c,d.r,s*z.w/2),d.u,t*z.h/2),U=z.pw/DW,V=z.ph/DH;deskMesh.quad(P(-1,-1),P(1,-1),P(1,1),P(-1,1),[0,V,0,0],[U,V,0,0],[U,0,0,0],[0,0,0,0]).up()}
 
 let xr=null;
@@ -691,7 +748,7 @@ function refresh(){buildRing();buildTiles();buildDesk();buildDeskMesh();dirty=fa
 function pick(o,d){
   const f=deskFrame(),z=deskSize(),lo=toLocal(f,o,1),ld=toLocal(f,d,0),k=deskPlane(),n=cross(k.r,k.u),den=dot(ld,n);
   if(den<-1e-4){const t=dot(sub(k.c,lo),n)/den;if(t>0){const q=sub(add(lo,ld,t),k.c),x=(dot(q,k.r)/z.w+.5)*z.pw,y=(.5-dot(q,k.u)/z.h)*z.ph,edge=isSmall()?SH:PH;
-    if(xr&&!isSmall()&&y>PH&&y<=DH&&x>=HX&&x<=DW-HX)return {t,btn:"move",desk:true};
+    const inset=isSmall()?SX:HX;if(xr&&y>edge&&y<=z.ph&&x>=inset&&x<=z.pw-inset)return {t,btn:"move",desk:true};
     if(x>=0&&x<=z.pw&&y>=0&&y<=edge){const b=buttons.find(b=>x>=b.x&&x<=b.x+b.w&&y>=b.y&&y<=b.y+b.h);return {t,btn:b?b.id:null,desk:true}}}}
   if(mode==="map")return {t:3};
   const p=toLocal(ring,o,1),v=toLocal(ring,d,0),A=v[0]*v[0]+v[2]*v[2],B=p[0]*v[0]+p[2]*v[2],C=p[0]*p[0]+p[2]*p[2]-R*R,D=B*B-A*C;
@@ -768,7 +825,7 @@ async function enter(kind){
     const start=e=>{
       const p=e.frame.getPose(e.inputSource.targetRaySpace,space);if(!p)return;
       const m=p.transform.matrix,h=pick(xf(m,[0,0,0],1),norm(xf(m,[0,0,-1],0)));
-      if(e.type==="squeezestart"?h.desk&&!(isSmall()&&wrist):h.btn==="move"){startGrab(e.inputSource,m);grab.by=e.type}
+      if(e.type==="squeezestart"?h.desk:h.btn==="move"){startGrab(e.inputSource,m);grab.by=e.type}
     },stop=e=>{if(grab&&grab.src===e.inputSource&&grab.by===(e.type==="squeezeend"?"squeezestart":"selectstart"))endGrab()};
     for(const t of ["selectstart","squeezestart"])s.addEventListener(t,start);
     for(const t of ["selectend","squeezeend"])s.addEventListener(t,stop);
@@ -790,9 +847,9 @@ function xrFrame(t,fr){
   tickCount({p:head,yaw:hy});
   if(isSmall()){ // the small menu rides above the left hand, turned towards you
     const s=[...xr.inputSources].find(s=>s.handedness==="left"),p=s&&fr.getPose(s.gripSpace||s.targetRaySpace,space),was=wrist;
-    wrist=p?facing([p.transform.matrix[12],p.transform.matrix[13]+.16,p.transform.matrix[14]],head):null;
+    hand=p?p.transform.matrix:null;wrist=p?wristPlace(head):null;if(grab&&(grab.wrist!==!!wrist||grab.src===s))endGrab();
     if(wrist||was)buildDeskMesh();
-  }else wrist=null;
+  }else{wrist=hand=null;if(grab&&grab.wrist)endGrab()}
   if(mode==="map"){
     // the desk trails behind you while you walk
     const dy=Math.atan2(Math.sin(hy-desk.yaw),Math.cos(hy-desk.yaw)),far=Math.hypot(head[0]-desk.p[0],head[2]-desk.p[2]);

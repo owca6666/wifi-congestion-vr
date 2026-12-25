@@ -1,0 +1,88 @@
+"""Checks the stutter diagnosis on made-up recordings. Run from the repo root: python3 test/test_recorder.py"""
+import os, random, sys, tempfile, time
+sys.path.insert(0, "src")
+sys.dont_write_bytecode = True
+import server as s
+bad = 0
+
+
+def ck(name, ok, info=""):
+    global bad
+    bad += not ok
+    print("ok  " if ok else "FAIL", name, info if not ok else "")
+
+
+def rec(n=400):
+    random.seed(3)
+    return [[i + 1.0, 150 + random.uniform(-15, 15), .3, -46, -50, 0, 16, 1200, 9, 45, 0] for i in range(n)]
+
+
+def one(name, want, change, faults=(), log=True, sure=None):
+    rows = rec()
+    for i in range(200, 204):
+        change(rows[i])
+    m = s.analyse(rows, [[201.5, k] for k in faults], log)["moments"]
+    ck(name, len(m) == 1 and m[0]["cause"] == want and (sure is None or m[0]["sure"] == sure), m)
+
+
+def put(**kw):
+    def f(r):
+        for k, v in kw.items():
+            r[getattr(s, k)] = v
+    return f
+
+
+one("scan", "scan", put(SCAN=1, PC=60), ["abort"], sure=True)
+one("weak signal", "weak", put(PC_SIG=-74, PC=70), ["retry"], sure=True)
+one("slow link rate", "weak", put(RATE=300, PC=70), ["abort"])
+one("busy channel", "busy", put(OTHERS=55, PC=80), ["abort"], sure=True)
+one("download", "download", put(HOME=90, PC=80), ["dropped"], sure=True)
+one("decoder", "decoder", put(), ["stuck"], sure=True)
+one("decoder and heat", "hot", put(HOT=4), ["stuck"])
+one("overloaded", "hot", put(CPU=99, PC=60))
+one("lost in the air", "loss", put(), ["abort", "retry"], sure=True)
+one("PC sent less", "pc", put(PC=20), sure=True)
+one("same without the log", "unknown", put(PC=20), log=False)
+one("freeze only", "unknown", put(GAP=220))
+ck("smooth", not s.analyse(rec(), [[50, "retry"], [90, "late"]], True)["moments"])
+ck("counts repaired", s.analyse(rec(), [[50, "retry"], [90, "retry"]], True)["repaired"] == 2)
+rows = rec()
+for x in rows[300:]:
+    x[s.PC] = 0
+ck("end of stream is not a stutter", not s.analyse(rows, [[300.5, "abort"], [301, "stuck"]], True)["moments"])
+rows = rec()
+for x in rows:
+    x[s.GAP] = 400
+ck("counters that update slowly are not freezes", not s.analyse(rows, [], True)["moments"])
+ck("old recordings still open", len(s.analyse([x[:6] for x in rec()])["buckets"]) == 220 and s.analyse([])["moments"] == [])
+ck("nothing streaming", not s.analyse([[i, None, .1, None, -50, 0, None, None, None, 5, None] for i in range(60)], [[30, "abort"]], True)["moments"])
+rows = rec(10800)
+t = time.time()
+s.analyse(rows, [[i * 3.0, "retry"] for i in range(3000)] + [[i * 40.0, "abort"] for i in range(200)], True)
+ck("three hours is quick enough", time.time() - t < 3, time.time() - t)
+
+d = tempfile.mkdtemp()
+path = os.path.join(d, "vrlink.txt")
+s.LOG_FILES = (path,)
+s.run = lambda *a, **k: (1, "", "")
+stamp = lambda t: time.strftime("%a %b %d %Y %H:%M:%S", time.localtime(t)) + ".250000 [Info] - "
+open(path, "w").write(stamp(time.time() - 500) + "HardReset: Called\n")
+w = s.StreamLog()
+ck("skips what was there before", w.poll() == [] and w.source is None)
+now = time.time()
+with open(path, "a") as f:
+    f.write(stamp(now - 3) + "stream 2: too many packets were missing\n" + stamp(now - 2) + "hello\n" + stamp(now - 1) + "substantive ret")
+got = w.poll()
+ck("reads new faults", [k for _, k in got] == ["abort"] and abs(got[0][0] - now + 3) < 1.3 and w.source == "file", got)
+with open(path, "a") as f:
+    f.write("ry (12 packets)\n" + stamp(now - 7200) + "frame 9 was entirely dropped\n")
+got = w.poll()
+ck("joins split lines, copes with another time zone", [k for _, k in got] == ["retry", "dropped"] and abs(got[1][0] - time.time()) < 2, got)
+os.rename(path, path + ".old")
+open(path, "w").write(stamp(time.time()) + "SVLCodecV4L2::CheckStuck: > 300ms between our last forward progress\n")
+ck("follows a new log file", [k for _, k in w.poll()] == ["stuck"])
+s.LOG_FILES = (path + ".none",)
+w = s.StreamLog()
+s.run = lambda *a, **k: (0, "%.6f frame vrlink[9]: - Aborting: too many packets were missing\n" % (time.time() + .01), "")
+ck("falls back to the journal", [k for _, k in w.poll()] == ["abort"] and w.source == "journal")
+sys.exit(bool(bad))

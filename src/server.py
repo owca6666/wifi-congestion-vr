@@ -4,10 +4,10 @@
 Listens on this device only. Wi-Fi data never leaves it. The only internet request is the
 optional update check, which downloads a version number from GitHub.
 """
-import argparse, json, os, re, shutil, socket, statistics, subprocess, sys, threading, time, urllib.request
+import argparse, bisect, glob, json, os, re, shutil, socket, statistics, subprocess, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.5"
+VERSION = "1.6"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
@@ -288,73 +288,234 @@ class Updates:
                 "failed": self.error is not None}
 
 
-def analyse(rows):
-    """Find moments when a steady stream suddenly slowed down.
+# The headset's own streaming log. First match wins.
+# abort..stuck are faults you can see; the rest are signs of trouble that was repaired in time.
+LOG_KINDS = (
+    ("abort", "too many packets were missing"), ("abort", "ExperiencedAnUnrecoverableError"),
+    ("retry", "substantive retry"), ("dropped", "was entirely dropped"),
+    ("stuck", "HardReset: Called"), ("stuck", "CheckStuck"),
+    ("refresh", "Asking remote side for a new IFrame"), ("late", "received late metadata"),
+    ("audio", "CAudioJitterBuffer underflow"),
+)
+SEEN = ("abort", "dropped", "stuck")
+LOG_FILES = ("~/.local/share/Steam/logs/vrlink.txt", "~/.steam/steam/logs/vrlink.txt", "~/.steam/root/logs/vrlink.txt")
 
-    rows: [time, PC link Mbit/s, home Wi-Fi Mbit/s, PC link dBm, home dBm, scanning]
+
+def log_kind(line):
+    return next((kind for kind, text in LOG_KINDS if text in line), None)
+
+
+class StreamLog:
+    """Follows the headset's streaming log. Only the kind and time of a fault are kept."""
+    STAMP = re.compile(r"^\w{3} (\w{3} \d\d \d{4} \d\d:\d\d:\d\d)(\.\d+)")
+
+    def __init__(self):
+        self.path = next((f for f in map(os.path.expanduser, LOG_FILES) if os.path.isfile(f)), None)
+        self.pos, self.inode, self.part = 0, None, b""
+        self.since = time.time()
+        self.source = None      # "file" or "journal" once it has said anything during this recording
+        self.next_journal = 0.0
+        if self.path:
+            st = os.stat(self.path)
+            self.pos, self.inode = st.st_size, st.st_ino
+
+    def poll(self):
+        found = self._file() if self.source != "journal" else []
+        if self.source != "file" and time.monotonic() > self.next_journal:
+            self.next_journal = time.monotonic() + 10
+            found += self._journal()
+        return found
+
+    def _file(self):
+        try:
+            if not self.path:
+                self.path = next((f for f in map(os.path.expanduser, LOG_FILES) if os.path.isfile(f)), None)
+                if not self.path:
+                    return []
+            st = os.stat(self.path)
+            if st.st_ino != self.inode or st.st_size < self.pos:    # a new log was started
+                self.pos, self.inode, self.part = 0, st.st_ino, b""
+            if st.st_size == self.pos:
+                return []
+            with open(self.path, "rb") as f:
+                f.seek(self.pos)
+                data = f.read(4_000_000)
+                self.pos = f.tell()
+        except OSError:
+            return []
+        lines = (self.part + data).split(b"\n")
+        self.part = lines.pop()[-4096:]
+        out, now = [], time.time()
+        for raw in lines:
+            line = raw.decode("utf-8", "replace")
+            self.source = "file"
+            kind = log_kind(line)
+            if not kind:
+                continue
+            at, m = now, self.STAMP.match(line)
+            if m:
+                try:
+                    t = time.mktime(time.strptime(m.group(1), "%b %d %Y %H:%M:%S")) + float(m.group(2))
+                    if now - 90 < t <= now + 2:
+                        at = t
+                    elif t < now - 90 and (now - t + 2) % 900 > 95:
+                        continue        # old lines, read because a new log file was picked up
+                except ValueError:
+                    pass
+            out.append((at, kind))
+        return out
+
+    def _journal(self):
+        code, text, _ = run(["journalctl", "-t", "vrlink", "-o", "short-unix", "--no-pager", "-q",
+                             "--since", "@%d" % self.since], 8)
+        out, last = [], self.since
+        for line in text.splitlines() if not code else []:
+            m = re.match(r"(\d+\.\d+) ", line)
+            if not m or float(m.group(1)) <= self.since:
+                continue
+            last = float(m.group(1))
+            self.source = "journal"
+            kind = log_kind(line)
+            if kind:
+                out.append((last, kind))
+        self.since = last
+        return out
+
+
+# columns of a recording row
+T, PC, HOME, PC_SIG, HOME_SIG, SCAN, GAP, RATE, OTHERS, CPU, HOT = range(11)
+
+
+def usual(rows, col):
+    vals = [r[col] for r in rows if r[col] is not None]
+    return statistics.median(vals) if vals else None
+
+
+def judge(e, norm, log, scan_share):
+    """Most likely cause of one stutter, and whether the evidence is strong."""
+    lost = e["abort"] + e["dropped"] + e["retry"]
+    trouble = bool(lost or (e["speed"] is not None and e["speed"] < 60) or e["gap"])
+    if e["scan"]:
+        return "scan", trouble and scan_share < 0.4
+    if e["sig"] is not None and (e["sig"] < -70 or e["sig"] <= norm["sig"] - 8):
+        return "weak", trouble
+    if e["rate"] is not None and norm["rate"] and e["rate"] <= 0.4 * norm["rate"]:
+        return "weak", bool(lost)
+    if e["others"] is not None and e["others"] >= 35 and e["others"] >= norm["others"] + 15:
+        return "busy", trouble
+    if e["home"] is not None and e["home"] >= 30 and e["home"] >= 3 * (norm["home"] or 0):
+        return "download", trouble
+    if e["stuck"] and not lost:
+        return ("hot" if e["hot"] else "decoder"), True
+    if e["hot"] or (e["cpu"] is not None and e["cpu"] >= 95 and e["cpu"] >= norm["cpu"] + 15):
+        return "hot", False
+    if lost:
+        return "loss", True
+    if log and e["speed"] is not None and e["speed"] < 60:
+        return "pc", True
+    return "unknown", False
+
+
+def analyse(rows, faults=(), log=False):
+    """Find each stutter and work out what was different at that moment.
+
+    faults: [seconds from start, kind] taken from the headset's streaming log
     """
+    empty = {"source": "pc", "typical": None, "moments": [], "buckets": [], "repaired": 0}
     if not rows:
-        return {"source": "pc", "typical": None, "dips": [], "buckets": []}
-    src = 1 if sum(r[1] or 0 for r in rows) >= sum(r[2] or 0 for r in rows) else 2
+        return empty
+    rows = [list(r) + [None] * (11 - len(r)) for r in rows]
+    src = PC if sum(r[PC] or 0 for r in rows) >= sum(r[HOME] or 0 for r in rows) else HOME
+    sig = PC_SIG if src == PC else HOME_SIG
     speed = [r[src] or 0 for r in rows]
-    sigs = [r[src + 2] for r in rows if r[src + 2] is not None]
-    usual_sig = statistics.median(sigs) if sigs else None
-    low, bases = [False] * len(rows), [0] * len(rows)
-    for i in range(10, len(rows)):
-        base = bases[i] = statistics.median(speed[max(0, i - 40):i])
-        low[i] = base >= 10 and speed[i] < 0.6 * base
-    dips, i = [], 0
+    active = [r for r, v in zip(rows, speed) if v >= 10]
+    norm = {"speed": usual(active, src), "sig": usual(active, sig), "gap": usual(active, GAP), "rate": usual(active, RATE),
+            "others": usual(active, OTHERS), "cpu": usual(active, CPU), "hot": usual(active, HOT),
+            "home": usual(active, HOME) if src == PC else None}
+    bases = [statistics.median(speed[max(0, i - 40):i]) if i >= 10 else 0 for i in range(len(rows))]
+    times = [r[T] for r in rows]
+    by_row = [dict() for _ in rows]
+    for t, kind in faults:
+        i = min(bisect.bisect_left(times, t), len(rows) - 1)
+        by_row[i][kind] = by_row[i].get(kind, 0) + 1
+
+    def froze(i):
+        g = rows[i][GAP]
+        return g is not None and norm["gap"] is not None and norm["gap"] <= 100 and g >= max(150, 3 * norm["gap"])
+    slow = [b >= 10 and v < 0.6 * b for b, v in zip(bases, speed)]
+    bad = [b >= 10 and (slow[i] or froze(i) or any(k in by_row[i] for k in SEEN)) for i, b in enumerate(bases)]
+
+    scan_share = sum(1 for r in active if r[SCAN]) / len(active) if active else 0
+    moments, i = [], 0
     while i < len(rows):
-        if not low[i]:
+        if not bad[i]:
             i += 1
             continue
         j = i
-        while j + 1 < len(rows) and any(low[j + 1:j + 4]):
+        while j + 1 < len(rows) and any(bad[j + 1:j + 4]):
             j += 1
-        secs = rows[j][0] - rows[i][0] + 1
+        part, near = rows[i:j + 1], rows[max(0, i - 1):j + 1]
+        count = {k: sum(b.get(k, 0) for b in by_row[max(0, i - 1):j + 1]) for k in ("abort", "retry", "dropped", "stuck", "audio")}
         after = speed[j + 1:j + 6]
+        seen = any(count[k] for k in SEEN)
+        secs = round(part[-1][T] - part[0][T] + 1)
         # If it never picks up again, the stream was stopped or paused: not a stutter.
-        if secs <= 30 and len(after) >= 3 and statistics.median(after) >= 0.6 * bases[i]:
-            near = rows[max(0, i - 2):j + 1]
-            sig = [r[src + 2] for r in near if r[src + 2] is not None]
-            if any(r[5] for r in near):
-                cause = "scan"
-            elif sig and (min(sig) < -70 or min(sig) <= usual_sig - 8):
-                cause = "weak"
-            else:
-                cause = "other"
-            dips.append({"t": rows[i][0], "secs": secs, "cause": cause})
+        if len(after) >= 3 and statistics.median(after) >= 0.5 * bases[i] and (seen or secs <= 30):
+            def worst(col, pick):
+                vals = [r[col] for r in near if r[col] is not None]
+                return pick(vals) if vals else None
+            hot = worst(HOT, max)
+            e = dict(count, speed=round(100 * min(speed[i:j + 1]) / bases[i]), sig=worst(sig, min), rate=worst(RATE, min),
+                     scan=any(r[SCAN] for r in near), others=worst(OTHERS, max), cpu=worst(CPU, max),
+                     home=worst(HOME, max) if src == PC else None, hot=bool(hot and hot > (norm["hot"] or 0)),
+                     gap=max((rows[k][GAP] for k in range(i, j + 1) if froze(k)), default=None))
+            known = {k: e[k] if norm[k] is None and k in ("sig", "others", "cpu") else norm[k] for k in norm}
+            cause, sure = judge(e, known, log, scan_share)
+            moments.append({"t": part[0][T], "secs": secs, "cause": cause, "sure": bool(sure), "seen": bool(seen or e["gap"]), "e": e})
         i = j + 1
-    active = [v for v in speed if v >= 10]
-    n = min(220, len(rows))
-    buckets = []
+    n, buckets = min(220, len(rows)), []
     for b in range(n):
         lo, hi = b * len(rows) // n, max(b * len(rows) // n + 1, (b + 1) * len(rows) // n)
-        t0, t1 = rows[lo][0], rows[hi - 1][0]
+        t0, t1 = rows[lo][T], rows[hi - 1][T]
         buckets.append([round(min(speed[lo:hi]), 1), round(statistics.median(speed[lo:hi]), 1),
-                        int(any(r[5] for r in rows[lo:hi])),
-                        int(any(d["t"] <= t1 and d["t"] + d["secs"] > t0 for d in dips))])
-    return {"source": "pc" if src == 1 else "home", "typical": round(statistics.median(active)) if active else None,
-            "dips": dips, "buckets": buckets}
+                        int(any(r[SCAN] for r in rows[lo:hi])),
+                        int(any(m["t"] <= t1 and m["t"] + m["secs"] > t0 for m in moments))])
+    in_moment = lambda t: any(m["t"] - 2 <= t <= m["t"] + m["secs"] + 1 for m in moments)
+    repaired = sum(1 for t, k in faults if k == "retry" and not in_moment(t)) if len(moments) < 500 else 0
+    return {"source": "pc" if src == PC else "home", "typical": round(norm["speed"]) if active else None,
+            "norm": {k: None if v is None else round(v, 1) for k, v in norm.items()},
+            "total": len(moments), "moments": moments[:200], "buckets": buckets, "repaired": repaired}
+
+
+def read_number(path):
+    try:
+        with open(path) as f:
+            return int(f.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
 
 
 class Recorder:
-    """Notes once a second how fast data arrives, without sending anything itself."""
+    """Watches a PC stream from the headset's side: once a second for most readings,
+    twenty times a second for gaps in the data. It sends nothing over the network."""
 
     def __init__(self, scanner):
         self.scanner = scanner
         old = load_json("recording.json", {})
         self.rows, self.when = old.get("rows", []), old.get("when")
+        self.faults, self.log = old.get("faults", []), old.get("log")
         self.events = old.get("events", False)
         self.on = self.busy = False
         self.thread = None
         self.cache = (None, None)
+        self.watch, self.gap = None, None
 
     def start(self):
         if self.on:
             return
         self.finish()
-        self.rows, self.when, self.on, self.events = [], time.time(), True, False
+        self.rows, self.faults, self.log = [], [], None
+        self.when, self.on, self.events = time.time(), True, False
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
@@ -376,11 +537,72 @@ class Recorder:
 
     @staticmethod
     def _bytes(dev):
+        return read_number("/sys/class/net/%s/statistics/rx_bytes" % dev)
+
+    def _gaps(self):
+        """Longest pause in incoming data during each second, in milliseconds."""
+        dev = count = None
+        moved = last = time.monotonic()
+        while self.on:
+            time.sleep(0.05)
+            now = time.monotonic()
+            if self.watch != dev:
+                dev, count = self.watch, None
+            new = self._bytes(dev) if dev else None
+            if new is None or now - last > 0.12:    # we were held up ourselves, so this can't be trusted
+                count, moved = new, now
+            elif count is None or new - count > 1500:
+                if count is not None:
+                    self.gap = max(self.gap or 0, round((now - moved) * 1000))
+                count, moved = new, now
+            elif now - moved < 5:
+                self.gap = max(self.gap or 0, round((now - moved) * 1000))
+            last = now
+
+    @staticmethod
+    def _cpu():
         try:
-            with open("/sys/class/net/%s/statistics/rx_bytes" % dev) as f:
-                return int(f.read())
-        except (OSError, ValueError):
+            with open("/proc/stat") as f:
+                v = [int(x) for x in f.readline().split()[1:9]]
+            return sum(v), v[3] + v[4]
+        except (OSError, ValueError, IndexError):
             return None
+
+    @staticmethod
+    def _throttle():
+        """How hard the headset is slowing itself down because of heat. None if it doesn't say."""
+        level = None
+        for d in glob.glob("/sys/class/thermal/cooling_device*"):
+            try:
+                with open(d + "/type") as f:
+                    kind = f.read().lower()
+            except OSError:
+                continue
+            if any(k in kind for k in ("cpu", "gpu", "devfreq")):
+                state = read_number(d + "/cur_state")
+                if state is not None:
+                    level = (level or 0) + state
+        return level
+
+    @staticmethod
+    def _airtime(dev, was):
+        """Share of time the channel was used by somebody else: (percent or None, counters)."""
+        code, out, _ = run(["iw", "dev", dev, "survey", "dump"], 3)
+        for block in out.split("Survey data")[1:] if not code else []:
+            if "[in use]" not in block:
+                continue
+            def ms(name):
+                m = re.search(r"channel %s time:\s*(\d+) ms" % name, block)
+                return int(m.group(1)) if m else None
+            now = [ms("active"), ms("busy"), ms("receive"), ms("transmit")]
+            if None in now:
+                return None, None
+            if was:
+                d = [a - b for a, b in zip(now, was)]
+                if d[0] >= 100 and min(d) >= 0:
+                    return max(0, min(100, round(100 * (d[1] - d[2] - d[3]) / d[0]))), now
+            return None, now
+        return None, None
 
     def _run(self):
         mine, proc = self.when, None
@@ -392,9 +614,13 @@ class Recorder:
             threading.Thread(target=self._listen, args=(proc,), daemon=True).start()
         except OSError:
             pass
-        self.busy = False
+        self.busy, self.gap = False, None
+        threading.Thread(target=self._gaps, daemon=True).start()
+        log = StreamLog()
         begin = time.monotonic()
         last, pc, home, n = {}, None, None, 0
+        air = others = None
+        cpu = self._cpu()
         while self.on and self.when == mine and time.monotonic() - begin < REC_LIMIT:
             tick = time.monotonic()
             if n % 10 == 0:     # the PC link may only appear once streaming starts
@@ -415,34 +641,53 @@ class Recorder:
                         mbit = round((count - was[1]) * 8 / 1e6 / (now - was[0]), 2)
                     last[dev] = (now, count)
                 speeds.append(mbit)
-            sig = None
+            self.watch = pc if (speeds[0] or 0) >= (speeds[1] or 0) else home
+            gap, self.gap = self.gap, None
+            sig = rate = None
             if pc:
                 code, out, _ = run(["iw", "dev", pc, "station", "dump"], 3)
-                found = re.findall(r"(?m)^\s*signal:\s*(-?\d+)", out)
-                sig = max(map(int, found)) if found and not code else None
+                if not code:
+                    found = re.findall(r"(?m)^\s*signal:\s*(-?\d+)", out)
+                    sig = max(map(int, found)) if found else None
+                    found = re.findall(r"(?m)^\s*rx bitrate:\s*([\d.]+) MBit/s", out)
+                    rate = max(map(float, found)) if found else None
+            if self.watch and n % 2 == 0:
+                others, air = self._airtime(self.watch, air)
             link = self.scanner.link()
+            new, load = self._cpu(), None
+            if cpu and new and new[0] > cpu[0]:
+                load = round(100 * (1 - (new[1] - cpu[1]) / (new[0] - cpu[0])))
+            cpu = new
             if n:
                 self.rows.append([round(tick - begin, 1), speeds[0], speeds[1], sig, link["dbm"] if link else None,
-                                  int(self.busy)])
+                                  int(self.busy), gap, rate, others, load, self._throttle()])
+            self._note(log)
             n += 1
             if n % 60 == 0:
                 self._save()
             time.sleep(max(0.05, 1 - (time.monotonic() - tick)))
+        log.next_journal = 0
+        self._note(log)
         if proc:
             proc.terminate()
         if self.when == mine:
             self.on = False
             self._save()
 
+    def _note(self, log):
+        self.faults += [[round(at - self.when, 1), kind] for at, kind in log.poll() if at >= self.when]
+        self.log = log.source
+
     def _save(self):
-        save_json("recording.json", {"when": self.when, "events": self.events, "rows": self.rows})
+        save_json("recording.json", {"when": self.when, "events": self.events, "log": self.log,
+                                     "faults": self.faults, "rows": self.rows})
 
     def info(self):
-        rows = list(self.rows)
-        key = (self.when, len(rows))
+        rows, faults = list(self.rows), list(self.faults)
+        key = (self.when, len(rows), len(faults))
         if self.cache[0] != key:
-            self.cache = (key, analyse(rows))
-        return dict(self.cache[1], on=self.on, when=self.when, events=self.events,
+            self.cache = (key, analyse(rows, faults, bool(self.log)))
+        return dict(self.cache[1], on=self.on, when=self.when, events=self.events, log=bool(self.log),
                     secs=round(rows[-1][0]) if rows else 0)
 
 
@@ -711,6 +956,10 @@ def main():
             print("Latency to router: %s, %d of %d answered" % ("none" if ms is None else "%.1f ms" % ms, got, sent))
         except RuntimeError as e:
             print("Latency to router: " + str(e))
+        log = next((f for f in map(os.path.expanduser, LOG_FILES) if os.path.isfile(f)), None)
+        code, out, _ = run(["journalctl", "-t", "vrlink", "-n", "1", "--no-pager", "-q"])
+        print("Streaming log: " + ("found" if log else "found in the system journal" if not code and out.strip()
+                                   else "not found yet (stream from a PC once, then check again)"))
         return
     try:
         srv = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(scanner, args.port))

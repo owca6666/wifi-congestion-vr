@@ -61,10 +61,10 @@ cat > "$DIR/server.py" <<'__WCV_END__' || fail "can't write to $DIR."
 Listens on this device only. Wi-Fi data never leaves it. The only internet request is the
 optional update check, which downloads a version number from GitHub.
 """
-import argparse, json, os, re, shutil, socket, statistics, subprocess, sys, threading, time, urllib.request
+import argparse, bisect, glob, json, os, re, shutil, socket, statistics, subprocess, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.5"
+VERSION = "1.6"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
@@ -345,73 +345,234 @@ class Updates:
                 "failed": self.error is not None}
 
 
-def analyse(rows):
-    """Find moments when a steady stream suddenly slowed down.
+# The headset's own streaming log. First match wins.
+# abort..stuck are faults you can see; the rest are signs of trouble that was repaired in time.
+LOG_KINDS = (
+    ("abort", "too many packets were missing"), ("abort", "ExperiencedAnUnrecoverableError"),
+    ("retry", "substantive retry"), ("dropped", "was entirely dropped"),
+    ("stuck", "HardReset: Called"), ("stuck", "CheckStuck"),
+    ("refresh", "Asking remote side for a new IFrame"), ("late", "received late metadata"),
+    ("audio", "CAudioJitterBuffer underflow"),
+)
+SEEN = ("abort", "dropped", "stuck")
+LOG_FILES = ("~/.local/share/Steam/logs/vrlink.txt", "~/.steam/steam/logs/vrlink.txt", "~/.steam/root/logs/vrlink.txt")
 
-    rows: [time, PC link Mbit/s, home Wi-Fi Mbit/s, PC link dBm, home dBm, scanning]
+
+def log_kind(line):
+    return next((kind for kind, text in LOG_KINDS if text in line), None)
+
+
+class StreamLog:
+    """Follows the headset's streaming log. Only the kind and time of a fault are kept."""
+    STAMP = re.compile(r"^\w{3} (\w{3} \d\d \d{4} \d\d:\d\d:\d\d)(\.\d+)")
+
+    def __init__(self):
+        self.path = next((f for f in map(os.path.expanduser, LOG_FILES) if os.path.isfile(f)), None)
+        self.pos, self.inode, self.part = 0, None, b""
+        self.since = time.time()
+        self.source = None      # "file" or "journal" once it has said anything during this recording
+        self.next_journal = 0.0
+        if self.path:
+            st = os.stat(self.path)
+            self.pos, self.inode = st.st_size, st.st_ino
+
+    def poll(self):
+        found = self._file() if self.source != "journal" else []
+        if self.source != "file" and time.monotonic() > self.next_journal:
+            self.next_journal = time.monotonic() + 10
+            found += self._journal()
+        return found
+
+    def _file(self):
+        try:
+            if not self.path:
+                self.path = next((f for f in map(os.path.expanduser, LOG_FILES) if os.path.isfile(f)), None)
+                if not self.path:
+                    return []
+            st = os.stat(self.path)
+            if st.st_ino != self.inode or st.st_size < self.pos:    # a new log was started
+                self.pos, self.inode, self.part = 0, st.st_ino, b""
+            if st.st_size == self.pos:
+                return []
+            with open(self.path, "rb") as f:
+                f.seek(self.pos)
+                data = f.read(4_000_000)
+                self.pos = f.tell()
+        except OSError:
+            return []
+        lines = (self.part + data).split(b"\n")
+        self.part = lines.pop()[-4096:]
+        out, now = [], time.time()
+        for raw in lines:
+            line = raw.decode("utf-8", "replace")
+            self.source = "file"
+            kind = log_kind(line)
+            if not kind:
+                continue
+            at, m = now, self.STAMP.match(line)
+            if m:
+                try:
+                    t = time.mktime(time.strptime(m.group(1), "%b %d %Y %H:%M:%S")) + float(m.group(2))
+                    if now - 90 < t <= now + 2:
+                        at = t
+                    elif t < now - 90 and (now - t + 2) % 900 > 95:
+                        continue        # old lines, read because a new log file was picked up
+                except ValueError:
+                    pass
+            out.append((at, kind))
+        return out
+
+    def _journal(self):
+        code, text, _ = run(["journalctl", "-t", "vrlink", "-o", "short-unix", "--no-pager", "-q",
+                             "--since", "@%d" % self.since], 8)
+        out, last = [], self.since
+        for line in text.splitlines() if not code else []:
+            m = re.match(r"(\d+\.\d+) ", line)
+            if not m or float(m.group(1)) <= self.since:
+                continue
+            last = float(m.group(1))
+            self.source = "journal"
+            kind = log_kind(line)
+            if kind:
+                out.append((last, kind))
+        self.since = last
+        return out
+
+
+# columns of a recording row
+T, PC, HOME, PC_SIG, HOME_SIG, SCAN, GAP, RATE, OTHERS, CPU, HOT = range(11)
+
+
+def usual(rows, col):
+    vals = [r[col] for r in rows if r[col] is not None]
+    return statistics.median(vals) if vals else None
+
+
+def judge(e, norm, log, scan_share):
+    """Most likely cause of one stutter, and whether the evidence is strong."""
+    lost = e["abort"] + e["dropped"] + e["retry"]
+    trouble = bool(lost or (e["speed"] is not None and e["speed"] < 60) or e["gap"])
+    if e["scan"]:
+        return "scan", trouble and scan_share < 0.4
+    if e["sig"] is not None and (e["sig"] < -70 or e["sig"] <= norm["sig"] - 8):
+        return "weak", trouble
+    if e["rate"] is not None and norm["rate"] and e["rate"] <= 0.4 * norm["rate"]:
+        return "weak", bool(lost)
+    if e["others"] is not None and e["others"] >= 35 and e["others"] >= norm["others"] + 15:
+        return "busy", trouble
+    if e["home"] is not None and e["home"] >= 30 and e["home"] >= 3 * (norm["home"] or 0):
+        return "download", trouble
+    if e["stuck"] and not lost:
+        return ("hot" if e["hot"] else "decoder"), True
+    if e["hot"] or (e["cpu"] is not None and e["cpu"] >= 95 and e["cpu"] >= norm["cpu"] + 15):
+        return "hot", False
+    if lost:
+        return "loss", True
+    if log and e["speed"] is not None and e["speed"] < 60:
+        return "pc", True
+    return "unknown", False
+
+
+def analyse(rows, faults=(), log=False):
+    """Find each stutter and work out what was different at that moment.
+
+    faults: [seconds from start, kind] taken from the headset's streaming log
     """
+    empty = {"source": "pc", "typical": None, "moments": [], "buckets": [], "repaired": 0}
     if not rows:
-        return {"source": "pc", "typical": None, "dips": [], "buckets": []}
-    src = 1 if sum(r[1] or 0 for r in rows) >= sum(r[2] or 0 for r in rows) else 2
+        return empty
+    rows = [list(r) + [None] * (11 - len(r)) for r in rows]
+    src = PC if sum(r[PC] or 0 for r in rows) >= sum(r[HOME] or 0 for r in rows) else HOME
+    sig = PC_SIG if src == PC else HOME_SIG
     speed = [r[src] or 0 for r in rows]
-    sigs = [r[src + 2] for r in rows if r[src + 2] is not None]
-    usual_sig = statistics.median(sigs) if sigs else None
-    low, bases = [False] * len(rows), [0] * len(rows)
-    for i in range(10, len(rows)):
-        base = bases[i] = statistics.median(speed[max(0, i - 40):i])
-        low[i] = base >= 10 and speed[i] < 0.6 * base
-    dips, i = [], 0
+    active = [r for r, v in zip(rows, speed) if v >= 10]
+    norm = {"speed": usual(active, src), "sig": usual(active, sig), "gap": usual(active, GAP), "rate": usual(active, RATE),
+            "others": usual(active, OTHERS), "cpu": usual(active, CPU), "hot": usual(active, HOT),
+            "home": usual(active, HOME) if src == PC else None}
+    bases = [statistics.median(speed[max(0, i - 40):i]) if i >= 10 else 0 for i in range(len(rows))]
+    times = [r[T] for r in rows]
+    by_row = [dict() for _ in rows]
+    for t, kind in faults:
+        i = min(bisect.bisect_left(times, t), len(rows) - 1)
+        by_row[i][kind] = by_row[i].get(kind, 0) + 1
+
+    def froze(i):
+        g = rows[i][GAP]
+        return g is not None and norm["gap"] is not None and norm["gap"] <= 100 and g >= max(150, 3 * norm["gap"])
+    slow = [b >= 10 and v < 0.6 * b for b, v in zip(bases, speed)]
+    bad = [b >= 10 and (slow[i] or froze(i) or any(k in by_row[i] for k in SEEN)) for i, b in enumerate(bases)]
+
+    scan_share = sum(1 for r in active if r[SCAN]) / len(active) if active else 0
+    moments, i = [], 0
     while i < len(rows):
-        if not low[i]:
+        if not bad[i]:
             i += 1
             continue
         j = i
-        while j + 1 < len(rows) and any(low[j + 1:j + 4]):
+        while j + 1 < len(rows) and any(bad[j + 1:j + 4]):
             j += 1
-        secs = rows[j][0] - rows[i][0] + 1
+        part, near = rows[i:j + 1], rows[max(0, i - 1):j + 1]
+        count = {k: sum(b.get(k, 0) for b in by_row[max(0, i - 1):j + 1]) for k in ("abort", "retry", "dropped", "stuck", "audio")}
         after = speed[j + 1:j + 6]
+        seen = any(count[k] for k in SEEN)
+        secs = round(part[-1][T] - part[0][T] + 1)
         # If it never picks up again, the stream was stopped or paused: not a stutter.
-        if secs <= 30 and len(after) >= 3 and statistics.median(after) >= 0.6 * bases[i]:
-            near = rows[max(0, i - 2):j + 1]
-            sig = [r[src + 2] for r in near if r[src + 2] is not None]
-            if any(r[5] for r in near):
-                cause = "scan"
-            elif sig and (min(sig) < -70 or min(sig) <= usual_sig - 8):
-                cause = "weak"
-            else:
-                cause = "other"
-            dips.append({"t": rows[i][0], "secs": secs, "cause": cause})
+        if len(after) >= 3 and statistics.median(after) >= 0.5 * bases[i] and (seen or secs <= 30):
+            def worst(col, pick):
+                vals = [r[col] for r in near if r[col] is not None]
+                return pick(vals) if vals else None
+            hot = worst(HOT, max)
+            e = dict(count, speed=round(100 * min(speed[i:j + 1]) / bases[i]), sig=worst(sig, min), rate=worst(RATE, min),
+                     scan=any(r[SCAN] for r in near), others=worst(OTHERS, max), cpu=worst(CPU, max),
+                     home=worst(HOME, max) if src == PC else None, hot=bool(hot and hot > (norm["hot"] or 0)),
+                     gap=max((rows[k][GAP] for k in range(i, j + 1) if froze(k)), default=None))
+            known = {k: e[k] if norm[k] is None and k in ("sig", "others", "cpu") else norm[k] for k in norm}
+            cause, sure = judge(e, known, log, scan_share)
+            moments.append({"t": part[0][T], "secs": secs, "cause": cause, "sure": bool(sure), "seen": bool(seen or e["gap"]), "e": e})
         i = j + 1
-    active = [v for v in speed if v >= 10]
-    n = min(220, len(rows))
-    buckets = []
+    n, buckets = min(220, len(rows)), []
     for b in range(n):
         lo, hi = b * len(rows) // n, max(b * len(rows) // n + 1, (b + 1) * len(rows) // n)
-        t0, t1 = rows[lo][0], rows[hi - 1][0]
+        t0, t1 = rows[lo][T], rows[hi - 1][T]
         buckets.append([round(min(speed[lo:hi]), 1), round(statistics.median(speed[lo:hi]), 1),
-                        int(any(r[5] for r in rows[lo:hi])),
-                        int(any(d["t"] <= t1 and d["t"] + d["secs"] > t0 for d in dips))])
-    return {"source": "pc" if src == 1 else "home", "typical": round(statistics.median(active)) if active else None,
-            "dips": dips, "buckets": buckets}
+                        int(any(r[SCAN] for r in rows[lo:hi])),
+                        int(any(m["t"] <= t1 and m["t"] + m["secs"] > t0 for m in moments))])
+    in_moment = lambda t: any(m["t"] - 2 <= t <= m["t"] + m["secs"] + 1 for m in moments)
+    repaired = sum(1 for t, k in faults if k == "retry" and not in_moment(t)) if len(moments) < 500 else 0
+    return {"source": "pc" if src == PC else "home", "typical": round(norm["speed"]) if active else None,
+            "norm": {k: None if v is None else round(v, 1) for k, v in norm.items()},
+            "total": len(moments), "moments": moments[:200], "buckets": buckets, "repaired": repaired}
+
+
+def read_number(path):
+    try:
+        with open(path) as f:
+            return int(f.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
 
 
 class Recorder:
-    """Notes once a second how fast data arrives, without sending anything itself."""
+    """Watches a PC stream from the headset's side: once a second for most readings,
+    twenty times a second for gaps in the data. It sends nothing over the network."""
 
     def __init__(self, scanner):
         self.scanner = scanner
         old = load_json("recording.json", {})
         self.rows, self.when = old.get("rows", []), old.get("when")
+        self.faults, self.log = old.get("faults", []), old.get("log")
         self.events = old.get("events", False)
         self.on = self.busy = False
         self.thread = None
         self.cache = (None, None)
+        self.watch, self.gap = None, None
 
     def start(self):
         if self.on:
             return
         self.finish()
-        self.rows, self.when, self.on, self.events = [], time.time(), True, False
+        self.rows, self.faults, self.log = [], [], None
+        self.when, self.on, self.events = time.time(), True, False
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
@@ -433,11 +594,72 @@ class Recorder:
 
     @staticmethod
     def _bytes(dev):
+        return read_number("/sys/class/net/%s/statistics/rx_bytes" % dev)
+
+    def _gaps(self):
+        """Longest pause in incoming data during each second, in milliseconds."""
+        dev = count = None
+        moved = last = time.monotonic()
+        while self.on:
+            time.sleep(0.05)
+            now = time.monotonic()
+            if self.watch != dev:
+                dev, count = self.watch, None
+            new = self._bytes(dev) if dev else None
+            if new is None or now - last > 0.12:    # we were held up ourselves, so this can't be trusted
+                count, moved = new, now
+            elif count is None or new - count > 1500:
+                if count is not None:
+                    self.gap = max(self.gap or 0, round((now - moved) * 1000))
+                count, moved = new, now
+            elif now - moved < 5:
+                self.gap = max(self.gap or 0, round((now - moved) * 1000))
+            last = now
+
+    @staticmethod
+    def _cpu():
         try:
-            with open("/sys/class/net/%s/statistics/rx_bytes" % dev) as f:
-                return int(f.read())
-        except (OSError, ValueError):
+            with open("/proc/stat") as f:
+                v = [int(x) for x in f.readline().split()[1:9]]
+            return sum(v), v[3] + v[4]
+        except (OSError, ValueError, IndexError):
             return None
+
+    @staticmethod
+    def _throttle():
+        """How hard the headset is slowing itself down because of heat. None if it doesn't say."""
+        level = None
+        for d in glob.glob("/sys/class/thermal/cooling_device*"):
+            try:
+                with open(d + "/type") as f:
+                    kind = f.read().lower()
+            except OSError:
+                continue
+            if any(k in kind for k in ("cpu", "gpu", "devfreq")):
+                state = read_number(d + "/cur_state")
+                if state is not None:
+                    level = (level or 0) + state
+        return level
+
+    @staticmethod
+    def _airtime(dev, was):
+        """Share of time the channel was used by somebody else: (percent or None, counters)."""
+        code, out, _ = run(["iw", "dev", dev, "survey", "dump"], 3)
+        for block in out.split("Survey data")[1:] if not code else []:
+            if "[in use]" not in block:
+                continue
+            def ms(name):
+                m = re.search(r"channel %s time:\s*(\d+) ms" % name, block)
+                return int(m.group(1)) if m else None
+            now = [ms("active"), ms("busy"), ms("receive"), ms("transmit")]
+            if None in now:
+                return None, None
+            if was:
+                d = [a - b for a, b in zip(now, was)]
+                if d[0] >= 100 and min(d) >= 0:
+                    return max(0, min(100, round(100 * (d[1] - d[2] - d[3]) / d[0]))), now
+            return None, now
+        return None, None
 
     def _run(self):
         mine, proc = self.when, None
@@ -449,9 +671,13 @@ class Recorder:
             threading.Thread(target=self._listen, args=(proc,), daemon=True).start()
         except OSError:
             pass
-        self.busy = False
+        self.busy, self.gap = False, None
+        threading.Thread(target=self._gaps, daemon=True).start()
+        log = StreamLog()
         begin = time.monotonic()
         last, pc, home, n = {}, None, None, 0
+        air = others = None
+        cpu = self._cpu()
         while self.on and self.when == mine and time.monotonic() - begin < REC_LIMIT:
             tick = time.monotonic()
             if n % 10 == 0:     # the PC link may only appear once streaming starts
@@ -472,34 +698,53 @@ class Recorder:
                         mbit = round((count - was[1]) * 8 / 1e6 / (now - was[0]), 2)
                     last[dev] = (now, count)
                 speeds.append(mbit)
-            sig = None
+            self.watch = pc if (speeds[0] or 0) >= (speeds[1] or 0) else home
+            gap, self.gap = self.gap, None
+            sig = rate = None
             if pc:
                 code, out, _ = run(["iw", "dev", pc, "station", "dump"], 3)
-                found = re.findall(r"(?m)^\s*signal:\s*(-?\d+)", out)
-                sig = max(map(int, found)) if found and not code else None
+                if not code:
+                    found = re.findall(r"(?m)^\s*signal:\s*(-?\d+)", out)
+                    sig = max(map(int, found)) if found else None
+                    found = re.findall(r"(?m)^\s*rx bitrate:\s*([\d.]+) MBit/s", out)
+                    rate = max(map(float, found)) if found else None
+            if self.watch and n % 2 == 0:
+                others, air = self._airtime(self.watch, air)
             link = self.scanner.link()
+            new, load = self._cpu(), None
+            if cpu and new and new[0] > cpu[0]:
+                load = round(100 * (1 - (new[1] - cpu[1]) / (new[0] - cpu[0])))
+            cpu = new
             if n:
                 self.rows.append([round(tick - begin, 1), speeds[0], speeds[1], sig, link["dbm"] if link else None,
-                                  int(self.busy)])
+                                  int(self.busy), gap, rate, others, load, self._throttle()])
+            self._note(log)
             n += 1
             if n % 60 == 0:
                 self._save()
             time.sleep(max(0.05, 1 - (time.monotonic() - tick)))
+        log.next_journal = 0
+        self._note(log)
         if proc:
             proc.terminate()
         if self.when == mine:
             self.on = False
             self._save()
 
+    def _note(self, log):
+        self.faults += [[round(at - self.when, 1), kind] for at, kind in log.poll() if at >= self.when]
+        self.log = log.source
+
     def _save(self):
-        save_json("recording.json", {"when": self.when, "events": self.events, "rows": self.rows})
+        save_json("recording.json", {"when": self.when, "events": self.events, "log": self.log,
+                                     "faults": self.faults, "rows": self.rows})
 
     def info(self):
-        rows = list(self.rows)
-        key = (self.when, len(rows))
+        rows, faults = list(self.rows), list(self.faults)
+        key = (self.when, len(rows), len(faults))
         if self.cache[0] != key:
-            self.cache = (key, analyse(rows))
-        return dict(self.cache[1], on=self.on, when=self.when, events=self.events,
+            self.cache = (key, analyse(rows, faults, bool(self.log)))
+        return dict(self.cache[1], on=self.on, when=self.when, events=self.events, log=bool(self.log),
                     secs=round(rows[-1][0]) if rows else 0)
 
 
@@ -768,6 +1013,10 @@ def main():
             print("Latency to router: %s, %d of %d answered" % ("none" if ms is None else "%.1f ms" % ms, got, sent))
         except RuntimeError as e:
             print("Latency to router: " + str(e))
+        log = next((f for f in map(os.path.expanduser, LOG_FILES) if os.path.isfile(f)), None)
+        code, out, _ = run(["journalctl", "-t", "vrlink", "-n", "1", "--no-pager", "-q"])
+        print("Streaming log: " + ("found" if log else "found in the system journal" if not code and out.strip()
+                                   else "not found yet (stream from a PC once, then check again)"))
         return
     try:
         srv = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(scanner, args.port))
@@ -885,10 +1134,15 @@ function nameOf(a){
   const k=a.ssid||a.bssid;if(!numbers.has(k))numbers.set(k,numbers.size+1);return "Network "+numbers.get(k);
 }
 function demoRec(){
-  const buckets=[];for(let i=0;i<220;i++){const w=Math.sin(i*.9)*6+Math.sin(i*.37)*5,scan=i%44>38&&i>20,dip=(scan&&i%88<44)||i===130||i===131;
-    buckets.push([dip?55+w:128+w,dip?80+w:150+w,scan?1:0,dip?1:0])}
-  return {on:false,when:Date.now()/1000-4000,secs:1440,events:true,source:"pc",typical:150,buckets,
-    dips:[{t:280,secs:9,cause:"scan"},{t:850,secs:3,cause:"weak"},{t:860,secs:10,cause:"scan"}]};
+  const buckets=[],E=o=>({abort:0,retry:0,dropped:0,stuck:0,audio:0,speed:92,sig:-46,rate:1200,scan:false,others:9,cpu:48,home:.4,hot:false,gap:null,...o});
+  const moments=[{t:288,secs:9,cause:"scan",sure:true,seen:true,e:E({speed:38,scan:true,abort:3,retry:14,gap:210})},
+    {t:612,secs:2,cause:"weak",sure:true,seen:true,e:E({speed:51,sig:-73,rate:410,abort:1,retry:6})},
+    {t:864,secs:10,cause:"scan",sure:true,seen:true,e:E({speed:41,scan:true,abort:2,retry:9,gap:180})},
+    {t:1130,secs:4,cause:"pc",sure:true,seen:false,e:E({speed:22})}];
+  for(let i=0;i<220;i++){const t=i*1440/220,w=Math.sin(i*.9)*6+Math.sin(i*.37)*5,m=moments.find(m=>m.t<t+6.6&&m.t+m.secs>t);
+    buckets.push([m?150*m.e.speed/100:128+w,m?150*m.e.speed/100+15:150+w,i%44===0&&i>40||m&&m.cause==="scan"?1:0,m?1:0])}
+  return {on:false,when:Date.now()/1000-4000,secs:1440,events:true,log:true,source:"pc",typical:150,buckets,moments,total:4,repaired:23,
+    norm:{speed:150,sig:-46,gap:16,rate:1200,others:9,cpu:48,home:.3,hot:0}};
 }
 function demoState(){
   const A=(ssid,freq,width,centre,dbm,util,stations,inuse)=>({ssid,bssid:"02:00:"+((freq*7+dbm*-13)%89+10)+":"+(ssid.length+10)+":"+(-dbm)+":0"+(inuse?1:2),
@@ -1021,7 +1275,7 @@ async function pollLag(){
   setTimeout(pollLag,400);
 }
 async function pollRec(){
-  if(!demo&&loaded&&tab==="pc"&&page==="rec")try{rec=await call("api/rec");dirty=true}catch(e){}
+  if(!demo&&loaded&&tab==="pc"&&page.startsWith("rec")&&(page==="rec"||!rec))try{rec=await call("api/rec");dirty=true}catch(e){}
   setTimeout(pollRec,1500);
 }
 async function act(id){
@@ -1031,6 +1285,8 @@ async function act(id){
   if(id.startsWith("page:"))page=id.slice(5);
   if(id.startsWith("pick:"))picked=+id.slice(5);
   if(id==="clear")tiles.clear();
+  if(id==="mprev"||id==="mnext"){const n=rec.moments.length;moment=(moment+(id==="mnext"?1:n-1))%n}
+  if(id==="recstart")moment=0;
   if(id==="names"){hideNames=!hideNames;remember("hideNames",hideNames)}
   if(id==="small")small=!small;
   if(id==="tour")tour=0;
@@ -1047,7 +1303,7 @@ async function act(id){
     if(!see){toAR=true;xr.end();return}
     if(mode==="map"){mapDim=1-mapDim;remember("mapDim",mapDim)}else{dimStep=(dimStep+1)%3;remember("dim",dimStep)}
   }
-  if(id==="centre"){wantCentre=true;panel=[...DESK0];look=null;try{localStorage.removeItem("desk")}catch(e){}}
+  if(id==="centre"){wantCentre=true;panel=[...DESK0];look=null;wristAt=null;try{localStorage.removeItem("desk");localStorage.removeItem("wrist")}catch(e){}}
   if(id==="exit"&&xr)xr.end();
   if(id==="demo")useDemo();
   if((id==="scan"||id==="pause")&&!demo)try{S=await call(id==="scan"?"api/scan":S.paused?"api/resume":"api/pause",true)}catch(e){}
@@ -1351,26 +1607,63 @@ function drawMap(dim){
   const row=[["metric",L?"Show signal":"Show latency"],["save","Save map"]];if(maps.length)row.push(["page:saves","Compare"]);row.push(["clear","Clear map"]);
   buttonRow(row,540);
 }
+/* what each cause means, and what to do about it */
+const CAUSES={
+  scan:["The headset was scanning for Wi-Fi","SteamOS does this by itself. A stronger home Wi-Fi signal may make it scan less often."],
+  weak:["The signal dropped","Put the PC adapter in the open, where it can see the headset, and keep your body out of the way."],
+  busy:["Other networks were using the channel","Press PC channel to find a quieter one."],
+  download:["The headset was downloading something","Pause downloads and updates on the headset while you play."],
+  decoder:["The headset's video decoder got stuck","Try a lower bitrate in the streaming settings. If it keeps happening, restart the headset."],
+  hot:["The headset was hot or overloaded","Close other apps on the headset, and let it cool down."],
+  loss:["Video data was lost on the way","Signal was fine, so this looks like brief interference. Try another PC channel or USB port."],
+  pc:["The PC sent less video","Look at the PC: a loading screen, the game or the graphics card. No video was lost over Wi-Fi."],
+  unknown:["No clear cause","Nothing stood out on the headset. It could be brief interference, the PC or the game."]};
+const clock=t=>Math.floor(t/60)+":"+String(Math.floor(t%60)).padStart(2,"0");
+let moment=0;
+function drawTimeline(q,y,h,sel){
+  const top=Math.max(20,...q.buckets.map(b=>b[1]))*1.1,w=1104/Math.max(q.buckets.length,60);
+  dx.fillStyle="#16263a";dx.fillRect(48,y,1104,h);
+  q.buckets.forEach((b,i)=>{const x=48+i*w,k=(h-10)*b[b[3]?0:1]/top;dx.fillStyle=b[3]?"#ec4b4f":"#4d8fc4";dx.fillRect(x,y+h-k,Math.max(1.5,w-.8),k);if(b[2]){dx.fillStyle="#f2b233";dx.fillRect(x,y+h+4,w+.5,10)}});
+  if(sel&&q.secs){const x=48+1104*Math.min(1,(sel.t+sel.secs/2)/q.secs)*Math.min(1,q.buckets.length/60);dx.fillStyle="#ffffff";dx.fillRect(x-2,y-8,4,h+8);dx.beginPath();dx.moveTo(x-14,y-22);dx.lineTo(x+14,y-22);dx.lineTo(x,y-4);dx.fill()}
+}
+function drawMoment(dim){
+  const q=rec,m=q.moments[moment=clamp(moment,0,q.moments.length-1)],e=m.e,n=q.norm||{},[title,fix]=CAUSES[m.cause];
+  text("Stutter "+(moment+1)+" of "+q.moments.length+",  "+clock(m.t)+" into the recording",48,64,32,dim,600);
+  drawTimeline(q,100,70,m);
+  text((m.cause==="unknown"?"":m.sure?"Very likely: ":"Possibly: ")+title,48,238,40,"#ffffff",600,1104);
+  wrap(fix,48,284,29,1104,"#eaf1f7");
+  const bad="#f2b233",L=[["Lasted",m.secs+" s",0],["Stream speed",e.speed+"% of normal",e.speed<60]];
+  if(q.log)L.push(["Video lost",e.abort+e.dropped?(e.abort+e.dropped===1?"once":(e.abort+e.dropped)+" times"):e.retry?"repaired in time":"none",e.abort+e.dropped],["Video decoder",e.stuck?"got stuck":"fine",e.stuck]);
+  if(e.gap)L.push(["Data paused for",e.gap+" ms",1]);
+  if(e.sig!=null)L.push(["Signal",Math.round(e.sig)+" dBm"+(n.sig!=null&&Math.abs(n.sig-e.sig)>=3?", usually "+Math.round(n.sig):""),m.cause==="weak"]);
+  if(q.events)L.push(["Headset scanning",e.scan?"yes":"no",e.scan]);
+  if(e.others!=null)L.push(["Others on channel",e.others+"%"+(n.others!=null&&Math.abs(n.others-e.others)>=5?", usually "+Math.round(n.others)+"%":""),m.cause==="busy"]);
+  if(e.home!=null)L.push(["Downloads",Math.round(e.home)+" Mbit/s",m.cause==="download"]);
+  if(e.cpu!=null)L.push(["Headset load",e.cpu+"%"+(e.hot?", slowed by heat":""),m.cause==="hot"]);
+  L.slice(0,10).forEach(([k,v,hot],i)=>{const x=48+(i%2)*560,y=370+(i>>1)*35;text(k,x,y,28,dim);text(v,x+260,y,28,hot?bad:"#ffffff",600,290)});
+  buttonRow([["mprev","Previous"],["mnext","Next"],["page:rec","Back"]],540);
+}
 function drawRecorder(dim){
   const q=rec,min=t=>t<60?t+" s":Math.round(t/60)+" min",row=[["page:","PC channel"],q&&q.on?["recstop","Stop"]:["recstart",q&&q.when?"Record again":"Start recording"]];
   text("Stutter recorder",48,84,44,"#ffffff",600);
   if(q&&q.when&&(q.on||q.buckets.length)){
+    const M=q.moments||[],total=q.total||M.length;
     text((q.on?"Recording: ":"Last recording: ")+min(q.secs)+(q.typical?", usually "+q.typical+" Mbit/s":"")+(q.typical&&q.source==="home"?" over home Wi-Fi":""),48,132,30,q.on?"#5ef0c0":dim,600,1100);
-    const top=Math.max(20,...q.buckets.map(b=>b[1]))*1.1,w=1104/Math.max(q.buckets.length,60);
-    dx.fillStyle="#16263a";dx.fillRect(48,160,1104,170);
-    q.buckets.forEach((b,i)=>{const x=48+i*w,h=160*b[b[3]?0:1]/top;dx.fillStyle=b[3]?"#ec4b4f":"#4d8fc4";dx.fillRect(x,330-h,Math.max(1.5,w-.8),h);if(b[2]){dx.fillStyle="#f2b233";dx.fillRect(x,334,w+.5,12)}});
-    [["#4d8fc4","Stream speed"],["#ec4b4f","Slowed down"],["#f2b233","Headset scanning"]].forEach(([c,t],i)=>{dx.fillStyle=c;dx.fillRect(48+i*290,366,24,24);text(t,82+i*290,388,28,dim)});
-    const n=k=>q.dips.filter(d=>d.cause===k).length,times=(k,t)=>(k===1?"Once ":k+" times ")+t,L=[];
+    drawTimeline(q,156,140);
+    [["#4d8fc4","Stream speed"],["#ec4b4f","Stutter"],["#f2b233","Headset scanning"]].forEach(([c,t],i)=>{dx.fillStyle=c;dx.fillRect(48+i*290,326,24,24);text(t,82+i*290,348,28,dim)});
+    const L=[];
     if(!q.typical)L.push(q.on?"No PC stream seen yet. Start one and leave this app open.":"No PC stream was running, so there's nothing to judge.");
-    else if(!q.dips.length)L.push(q.on?"No slowdowns so far.":"No slowdowns seen. If it stuttered, look at the PC or the game.");
+    else if(!M.length)L.push(q.on?"No stutters so far.":"No stutters seen. If you felt some, look at the PC or the game.");
     else{
-      if(n("scan"))L.push(times(n("scan"),"while the headset was scanning for Wi-Fi."));
-      if(n("weak"))L.push(times(n("weak"),"when the signal dropped: check for something in the way."));
-      if(n("other"))L.push(times(n("other"),"with normal signal: interference, the PC or the game."));
-      if(!q.events)L.push("The headset's own scans couldn't be tracked this time.");
+      const by={};M.forEach(m=>by[m.cause]=(by[m.cause]||0)+1);
+      Object.entries(by).sort((a,b)=>b[1]-a[1]).slice(0,3).forEach(([k,n])=>L.push(n+" ×  "+CAUSES[k][0]));
+      row.push(["page:recd","See each one"]);
     }
-    L.slice(0,3).forEach((t,i)=>text(t,48,436+i*42,31,"#eaf1f7",400,1100));
-  }else wrap("Finds out why PC streaming stutters. Press Start recording, then play from your PC as usual and leave this app open in the background. When you come back, you'll see each slowdown and what your Wi-Fi was doing.",48,150,34,1090,dim);
+    if(q.typical&&!q.log&&q.secs>20)L.push("The headset's streaming log wasn't available, so causes are less certain.");
+    else if(q.typical&&!M.length&&q.repaired)L.push("Lost data was repaired in time "+q.repaired+" times.");
+    L.slice(0,4).forEach((t,i)=>text(t,48,404+i*42,32,"#eaf1f7",i?400:600,1100));
+    if(M.length)text(total+(total===1?" stutter":" stutters"),1152-150,84,32,"#ffffff",600);
+  }else wrap("Finds out why PC streaming stutters. Press Start recording, then play from your PC as usual and leave this app open in the background. When you come back, you'll see each stutter and what caused it.",48,150,34,1090,dim);
   buttonRow(row,540);
 }
 function drawMore(dim){
@@ -1394,13 +1687,15 @@ function drawTour(){
   if(tour===3){dx.strokeStyle="#4a6480";dx.lineWidth=6;dx.beginPath();dx.roundRect(400,420,400,210,24);dx.stroke();dx.fillStyle="#5ef0c0";dx.beginPath();dx.roundRect(490,650,220,46,23);dx.fill()}
   buttonRow(last?[["upno","No thanks"],["upyes","Yes, check"]]:[["tourskip","Skip"],["tournext","Next"]],760);
 }
-function drawSmall(){ // wrist-sized: one reading, two buttons
+function drawSmall(){ // wrist-sized: one reading, two buttons, a bar to move it
   dx.fillStyle="#0e1826";dx.strokeStyle="#4a6480";dx.lineWidth=6;dx.beginPath();dx.roundRect(3,3,SW-6,SH-6,36);dx.fill();dx.stroke();
   const me=mine();
   if(mode==="map"){dx.save();dx.beginPath();dx.rect(0,0,SW-20,SH);dx.clip();dx.translate(-10,-86);drawReading();dx.restore();
     text(count?"Look ahead: "+(count.shown||3):"Spots mapped: "+tiles.size,38,236,32,count?"#5ef0c0":DIMTEXT)}
   else{text(me?nameOf(me):"Not connected",38,80,44,"#5ef0c0",600,560);
     const v=me&&advise(bandOf(me.freq));if(me){text((link?link.dbm:me.dbm)+" dBm",38,164,64,"#ffffff",600);text("Channel "+me.channel+": "+verdict(v.l).toLowerCase(),38,228,34,DIMTEXT)}}
+  {const on=grab||hotBtn==="move";dx.fillStyle=on?"#5ef0c0":"#0e1826";dx.beginPath();dx.roundRect(SX,SH+12,SW-2*SX,58,29);dx.fill();dx.stroke();
+    dx.textAlign="center";text(grab?"Let go to place":"Hold to move",SW/2,SH+52,32,on?"#06231a":"#ffffff",600);dx.textAlign="left"}
   button("small","Bigger",30,274,280,116,40);
   if(mode==="map")button("metric",metric==="lag"?"Signal":"Latency",330,274,280,116,40);else button("tab:map","Room map",330,274,280,116,40);
 }
@@ -1415,7 +1710,8 @@ function buildDesk(){
   [["net","Networks"],["map","Room map"],["pc","PC link"],["more",u.new?"More •":"More"]].forEach(([k,t],i)=>button("tab:"+k,t,24+i*291,24,279,78,35,tab===k));
   dx.save();dx.translate(0,96);
   if(tab==="more")drawMore(dim);
-  else if(tab==="pc"&&page==="rec")drawRecorder(dim);
+  else if(tab==="pc"&&page==="recd"&&rec&&rec.moments&&rec.moments.length)drawMoment(dim);
+  else if(tab==="pc"&&page.startsWith("rec"))drawRecorder(dim);
   else if(noData){text("Can't scan for Wi-Fi",48,90,44,"#eaf1f7",600);wrap(S.error,48,150,32,1100,dim);if(!demo)buttonRow([["scan","Try again"],["demo","Show an example"]],540)}
   else if(!loaded||(!S.aps.length&&S.scanning))text("Scanning for networks. This takes up to 15 seconds.",48,90,34);
   else if(tab==="map")drawMap(dim);
@@ -1467,11 +1763,15 @@ function buildDesk(){
 }
 /* Where the desk sits, measured from your eyes: right, up, back. It always turns to face you. */
 const HX=330,DESK0=[0,-.76,-1];
-const SW=640,SH=420,sw=.26,NOWHERE={p:[0,0,0],yaw:0};
-let panel=[...DESK0],look=null,grab=null,wrist=null;
+const SW=640,SH=420,SF=496,SX=170,sw=.26,NOWHERE={p:[0,0,0],yaw:0};
+let panel=[...DESK0],look=null,grab=null,wrist=null,hand=null;
+/* where the small menu sits, measured from the left controller and turning with it; null is the usual place above it */
+const goodSpot=v=>Array.isArray(v)&&v.length===3&&v.every(Number.isFinite)&&Math.hypot(...v)<=.61;
+let wristAt=memory("wrist",null);if(!goodSpot(wristAt))wristAt=null;
+function wristPlace(head){const c=wristAt?xf(hand,wristAt,1):[hand[12],hand[13]+.17,hand[14]];return facing(c,head)}
 const isSmall=()=>small&&!!xr&&tour<0;
 const deskFrame=()=>isSmall()&&wrist?NOWHERE:desk; // the wrist panel is placed in room coordinates
-const deskSize=()=>isSmall()?{w:sw,h:sw*SH/SW,pw:SW,ph:SH}:{w:dw,h:dh,pw:DW,ph:DH};
+const deskSize=()=>isSmall()?{w:sw,h:sw*SF/SW,pw:SW,ph:SF}:{w:dw,h:dh,pw:DW,ph:DH};
 function facing(c,at){const n=norm(sub(at,c)),flat=Math.hypot(n[0],n[2]),r=flat>.08?[n[2]/flat,0,-n[0]/flat]:[1,0,0];return {c,r,u:cross(n,r)}}
 try{const v=JSON.parse(localStorage.getItem("desk"));if(Array.isArray(v)&&v.length===3&&v.every(Number.isFinite)&&Math.hypot(...v)<3)panel=v}catch(e){}
 function deskPlane(){
@@ -1480,19 +1780,25 @@ function deskPlane(){
 }
 /* The desk hangs off the controller at the spot where it was grabbed. */
 function startGrab(src,m){
-  const k=deskPlane(),c=xf(place(desk),k.c,1),d=sub(c,[m[12],m[13],m[14]]);
-  grab={src,at:[0,1,2].map(i=>m[i*4]*d[0]+m[i*4+1]*d[1]+m[i*4+2]*d[2])};desk.go=false;dirty=true;
+  const k=deskPlane(),c=xf(place(deskFrame()),k.c,1),d=sub(c,[m[12],m[13],m[14]]);
+  grab={src,wrist:!!(isSmall()&&wrist),at:[0,1,2].map(i=>m[i*4]*d[0]+m[i*4+1]*d[1]+m[i*4+2]*d[2])};desk.go=false;dirty=true;
 }
 function moveGrab(m,head,yaw){
   const ax=grab.src.gamepad&&grab.src.gamepad.axes,y=ax?(ax.length>3?ax[3]:ax[1])||0:0; // stick: nearer or further
-  if(Math.abs(y)>.2){const l=Math.hypot(...grab.at),k=clamp(l*(1-y*.02),.35,2.4)/l;grab.at=grab.at.map(v=>v*k)}
-  const c=xf(m,grab.at,1);c[1]=clamp(c[1],.25,2.6);
+  if(Math.abs(y)>.2){const l=Math.hypot(...grab.at)||.01,k=clamp(l*(1-y*.02),grab.wrist?.08:.35,2.4)/l;grab.at=grab.at.map(v=>v*k)}
+  const c=xf(m,grab.at,1);
+  if(grab.wrist){ // keep it within reach of the hand it belongs to
+    if(!hand)return;
+    let d=sub(c,[hand[12],hand[13],hand[14]]);const l=Math.hypot(...d);if(l>.6)d=d.map(v=>v*.6/l);
+    wristAt=[0,1,2].map(i=>hand[i*4]*d[0]+hand[i*4+1]*d[1]+hand[i*4+2]*d[2]);wrist=wristPlace(head);buildDeskMesh();return;
+  }
+  c[1]=clamp(c[1],.25,2.6);
   let v=sub(c,head);const l=Math.hypot(...v);
   if(l<.35)v=l>.01?v.map(x=>x*.35/l):[0,0,-.35];else if(l>2.5)v=v.map(x=>x*2.5/l);
   desk={p:[head[0],0,head[2]],yaw}; // measure from where you are now, so it opens in the same place next time
   const q=toLocal(desk,add(head,v),1);panel=[q[0],q[1]-ring.eye,q[2]];look=toLocal(desk,head,1);buildDeskMesh();
 }
-function endGrab(){if(!grab)return;grab=null;dirty=true;try{localStorage.setItem("desk",JSON.stringify(panel.map(v=>+v.toFixed(3))))}catch(e){}}
+function endGrab(){if(!grab)return;const w=grab.wrist;grab=null;dirty=true;if(w){remember("wrist",wristAt);return}try{localStorage.setItem("desk",JSON.stringify(panel.map(v=>+v.toFixed(3))))}catch(e){}}
 function buildDeskMesh(){const d=deskPlane(),z=deskSize(),P=(s,t)=>add(add(d.c,d.r,s*z.w/2),d.u,t*z.h/2),U=z.pw/DW,V=z.ph/DH;deskMesh.quad(P(-1,-1),P(1,-1),P(1,1),P(-1,1),[0,V,0,0],[U,V,0,0],[U,0,0,0],[0,0,0,0]).up()}
 
 let xr=null;
@@ -1503,7 +1809,7 @@ function refresh(){buildRing();buildTiles();buildDesk();buildDeskMesh();dirty=fa
 function pick(o,d){
   const f=deskFrame(),z=deskSize(),lo=toLocal(f,o,1),ld=toLocal(f,d,0),k=deskPlane(),n=cross(k.r,k.u),den=dot(ld,n);
   if(den<-1e-4){const t=dot(sub(k.c,lo),n)/den;if(t>0){const q=sub(add(lo,ld,t),k.c),x=(dot(q,k.r)/z.w+.5)*z.pw,y=(.5-dot(q,k.u)/z.h)*z.ph,edge=isSmall()?SH:PH;
-    if(xr&&!isSmall()&&y>PH&&y<=DH&&x>=HX&&x<=DW-HX)return {t,btn:"move",desk:true};
+    const inset=isSmall()?SX:HX;if(xr&&y>edge&&y<=z.ph&&x>=inset&&x<=z.pw-inset)return {t,btn:"move",desk:true};
     if(x>=0&&x<=z.pw&&y>=0&&y<=edge){const b=buttons.find(b=>x>=b.x&&x<=b.x+b.w&&y>=b.y&&y<=b.y+b.h);return {t,btn:b?b.id:null,desk:true}}}}
   if(mode==="map")return {t:3};
   const p=toLocal(ring,o,1),v=toLocal(ring,d,0),A=v[0]*v[0]+v[2]*v[2],B=p[0]*v[0]+p[2]*v[2],C=p[0]*p[0]+p[2]*p[2]-R*R,D=B*B-A*C;
@@ -1580,7 +1886,7 @@ async function enter(kind){
     const start=e=>{
       const p=e.frame.getPose(e.inputSource.targetRaySpace,space);if(!p)return;
       const m=p.transform.matrix,h=pick(xf(m,[0,0,0],1),norm(xf(m,[0,0,-1],0)));
-      if(e.type==="squeezestart"?h.desk&&!(isSmall()&&wrist):h.btn==="move"){startGrab(e.inputSource,m);grab.by=e.type}
+      if(e.type==="squeezestart"?h.desk:h.btn==="move"){startGrab(e.inputSource,m);grab.by=e.type}
     },stop=e=>{if(grab&&grab.src===e.inputSource&&grab.by===(e.type==="squeezeend"?"squeezestart":"selectstart"))endGrab()};
     for(const t of ["selectstart","squeezestart"])s.addEventListener(t,start);
     for(const t of ["selectend","squeezeend"])s.addEventListener(t,stop);
@@ -1602,9 +1908,9 @@ function xrFrame(t,fr){
   tickCount({p:head,yaw:hy});
   if(isSmall()){ // the small menu rides above the left hand, turned towards you
     const s=[...xr.inputSources].find(s=>s.handedness==="left"),p=s&&fr.getPose(s.gripSpace||s.targetRaySpace,space),was=wrist;
-    wrist=p?facing([p.transform.matrix[12],p.transform.matrix[13]+.16,p.transform.matrix[14]],head):null;
+    hand=p?p.transform.matrix:null;wrist=p?wristPlace(head):null;if(grab&&(grab.wrist!==!!wrist||grab.src===s))endGrab();
     if(wrist||was)buildDeskMesh();
-  }else wrist=null;
+  }else{wrist=hand=null;if(grab&&grab.wrist)endGrab()}
   if(mode==="map"){
     // the desk trails behind you while you walk
     const dy=Math.atan2(Math.sin(hy-desk.yaw),Math.cos(hy-desk.yaw)),far=Math.hypot(head[0]-desk.p[0],head[2]-desk.p[2]);
