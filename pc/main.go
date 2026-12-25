@@ -26,7 +26,7 @@ import (
 
 const (
 	appName = "Wi-Fi Congestion for PC"
-	version = "1.2"
+	version = "1.3"
 	port    = 47814
 	keep    = 30 // finished sessions to remember
 )
@@ -48,7 +48,16 @@ type App struct {
 	viewers int
 	leave   time.Time // when to quit if no window comes back
 	quit    chan struct{}
-	once    sync.Once
+	recs    []*Recording // opened headset recordings, newest first
+	quiet   bool         // started by SteamVR, with no window opened since
+	vrSeen  time.Time    // when SteamVR was last found running
+	stored  time.Time    // when a running stream was last written to disk
+
+	autoMu      sync.Mutex
+	auto        string // whether the app starts with SteamVR: on, off, missing or unknown
+	autoProblem string
+	asked       bool
+	once        sync.Once
 }
 
 func (a *App) findLog() string {
@@ -160,13 +169,41 @@ func (a *App) keepFinished(all bool) {
 	if len(a.saved) > keep {
 		a.saved = a.saved[:keep]
 	}
-	b, err := json.Marshal(a.saved)
+	a.write(a.saved)
+}
+
+func (a *App) write(list []*Session) {
+	b, err := json.Marshal(list)
 	if err != nil || os.MkdirAll(dataDir(), 0o755) != nil {
 		return
 	}
 	if os.WriteFile(a.file()+".tmp", b, 0o600) == nil {
 		os.Rename(a.file()+".tmp", a.file())
 	}
+}
+
+// saveLive writes a stream that is still running, in case Windows or SteamVR stops the app without
+// warning. When the app opens again, complete() puts the PC readings back.
+func (a *App) saveLive() {
+	list := a.saved
+	for _, s := range a.parser.Sessions {
+		if !s.Live {
+			continue
+		}
+		d := a.complete(s)
+		d.Live, d.Loads = false, nil
+		if d.Frames == 0 {
+			continue
+		}
+		next := []*Session{d}
+		for _, o := range list {
+			if !o.When.Equal(d.When) {
+				next = append(next, o)
+			}
+		}
+		list = next
+	}
+	a.write(list)
 }
 
 // complete adds up a session. If the app was closed and opened again partway through the stream,
@@ -304,12 +341,22 @@ func (a *App) run() {
 			if len(a.loads) > 6*3600 {
 				a.loads = a.loads[3600:]
 			}
+			if time.Since(a.stored) > time.Minute {
+				a.stored = time.Now()
+				a.saveLive()
+			}
 		} else if len(a.loads) > 0 && time.Since(a.loads[len(a.loads)-1].at) > 5*time.Minute {
 			a.loads = nil
 		}
+		// Started by SteamVR: stay, without a window, for as long as SteamVR runs. Its last lines in
+		// the log come just as it closes, so wait a few seconds more.
+		if a.quiet && a.viewers == 0 && time.Since(a.vrSeen) > 2*time.Second && vrRunning() {
+			a.vrSeen = time.Now()
+			a.leave = a.vrSeen.Add(8 * time.Second)
+		}
 		// Closing the window quits, even during a stream. If the window lost touch but is still there,
 		// the browser has put it to sleep, so carry on.
-		if a.viewers == 0 && time.Now().After(a.leave) && windowOpen() {
+		if a.viewers == 0 && !a.quiet && time.Now().After(a.leave) && windowOpen() {
 			a.leave = time.Now().Add(4 * time.Second)
 		}
 		if a.viewers == 0 && time.Now().After(a.leave) {
@@ -352,11 +399,17 @@ func (a *App) state(pick string) any {
 				c.Previous = brief(list[i+1])
 			}
 			c.Loads = nil
+			if r := a.match(s); r != nil {
+				c.Windows, c.Hiccups = append([]Window{}, s.Windows...), append([]Hiccup{}, s.Hiccups...)
+				c.Advice = append([]Advice{}, s.Advice...)
+				c.Headset = r.lay(&c)
+				headsetAdvice(&c, c.Headset)
+			}
 			cur = &c
 		}
 	}
 	return map[string]any{"app": appName, "version": version, "log": a.path != "", "streaming": a.streaming(),
-		"sessions": items, "session": cur, "feltMs": feltMs, "roughPct": roughPct}
+		"sessions": items, "session": cur, "feltMs": feltMs, "roughPct": roughPct, "auto": a.auto, "autoProblem": a.autoProblem}
 }
 
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -412,6 +465,23 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "too big", http.StatusRequestEntityTooLarge)
 			return
 		}
+		if bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) { // from the headset app
+			rec, err := readRecording(data)
+			if err != nil {
+				send(map[string]string{"problem": map[bool]string{true: "That isn't a recording from the headset app.",
+					false: "That recording is from a newer headset app. Update this app first."}[err == errNotRecording]})
+				return
+			}
+			a.mu.Lock()
+			s := a.addRecording(data, rec)
+			a.mu.Unlock()
+			if s == nil {
+				send(map[string]any{"noMatch": true, "from": rec.start(), "to": rec.start().Add(time.Duration(rec.secs()) * time.Second)})
+				return
+			}
+			send(map[string]string{"id": strconv.FormatInt(s.When.UnixMilli(), 10)})
+			return
+		}
 		p := &Parser{}
 		feed(p, append(data, '\n'))
 		out := []*Session{}
@@ -422,6 +492,9 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		send(map[string]any{"sessions": out})
+	case "POST /autostart/on", "POST /autostart/off":
+		a.autostart(strings.TrimPrefix(r.URL.Path, "/autostart/"))
+		send(a.state(r.URL.Query().Get("id")))
 	case "POST /quit":
 		send(true)
 		a.stop()
@@ -433,6 +506,11 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (a *App) view(n int) {
 	a.mu.Lock()
 	a.viewers += n
+	a.quiet = false // from here on, closing the window quits
+	if n > 0 && a.auto == "" && !a.asked {
+		a.asked = true
+		go a.autostart("status")
+	}
 	if a.viewers == 0 { // closed, or only reloading: wait a moment to see
 		a.leave = time.Now().Add(4 * time.Second)
 	}
@@ -451,7 +529,14 @@ func alreadyRunning(url string) bool {
 }
 
 func main() {
-	show := !(len(os.Args) > 1 && os.Args[1] == "--no-window")
+	arg := ""
+	if len(os.Args) > 1 {
+		arg = os.Args[1]
+	}
+	if arg == helper && len(os.Args) == 3 {
+		os.Exit(steamVRList(os.Args[2]))
+	}
+	show := arg != "--no-window" && arg != quietly
 	url := fmt.Sprintf("http://127.0.0.1:%d/", port)
 	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
@@ -461,11 +546,15 @@ func main() {
 			}
 			return
 		}
+		if arg == quietly {
+			return
+		}
 		showError("Another program is using the connection this app needs (port " + strconv.Itoa(port) + "). Restart your PC and try again.")
 		return
 	}
-	a := &App{parser: &Parser{}, leave: time.Now().Add(2 * time.Minute), quit: make(chan struct{})}
+	a := &App{parser: &Parser{}, leave: time.Now().Add(2 * time.Minute), quit: make(chan struct{}), quiet: arg == quietly}
 	a.load()
+	a.loadRecordings()
 	// The session before last is still in SteamVR's previous log.
 	for _, d := range steamDirs() {
 		if f, err := openShared(filepath.Join(d, "logs", "driver_vrlink.previous.txt")); err == nil {

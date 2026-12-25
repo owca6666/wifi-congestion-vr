@@ -3,7 +3,7 @@
 <title>Wi-Fi Congestion for PC</title>
 <style>
 :root{color-scheme:dark;--bg:#0b111a;--card:#101b2a;--line:#26394f;--ink:#eef4f9;--dim:#a9bbcc;--mint:#5ef0c0;
---wifi:#f2b233;--game:#6aa9e9;--gpu:#b09af0;--encode:#e79ac4;--headset:#4fc3b0;--unclear:#7d90a3}
+--wifi:#f2b233;--game:#6aa9e9;--gpu:#b09af0;--encode:#e79ac4;--headset:#4fc3b0;--unclear:#7d90a3;--scan:#ff8f5a;--others:#7d95b8}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Segoe UI",system-ui,sans-serif}
 main{max-width:1080px;margin:0 auto;padding:24px 20px 48px}
@@ -36,6 +36,8 @@ th,td{padding:9px 14px 9px 0;border-bottom:1px solid var(--line);vertical-align:
 td.n{white-space:nowrap}
 .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px}
 .note{color:var(--dim);font-size:14px;max-width:75ch}
+#auto p{max-width:70ch;margin:0 0 12px}#auto .note{margin:10px 0 0;color:var(--wifi)}
+.chart svg+p{margin:18px 0 8px}
 .empty{max-width:62ch;padding:32px 0}
 .better{color:var(--mint)}.worse{color:var(--wifi)}
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--ink);color:#0b111a;padding:10px 18px;border-radius:8px;font-weight:600}
@@ -43,9 +45,10 @@ td.n{white-space:nowrap}
 </style></head><body><main>
 <header><h1>Wi-Fi Congestion for PC</h1><span class="live" id="live" hidden>Streaming now</span>
 <label><span hidden>Session</span><select id="pick" aria-label="Session" hidden></select></label>
-<button id="open">Open a log file</button><button id="copy" hidden>Copy report</button><button id="quit">Quit</button>
-<input type="file" id="file" accept=".txt" hidden></header>
+<button id="open">Open a file</button><button id="copy" hidden>Copy report</button><button id="quit">Quit</button>
+<input type="file" id="file" accept=".txt,.json" hidden></header>
 <div id="body" aria-live="off"></div>
+<section id="auto" hidden><h2>Start with SteamVR</h2><p id="autotext"></p><button id="autobtn"></button><p class="note" id="autoproblem" role="status"></p></section>
 </main><div id="toast" role="status" hidden></div>
 <script>
 "use strict";
@@ -56,6 +59,9 @@ const CAUSE={wifi:["Wi-Fi link","Frames sent late, sent again, or held back afte
 const low=k=>k==="wifi"?"Wi-Fi link":CAUSE[k][0].toLowerCase();
 const BECAUSE={wifi:"mostly because of the Wi-Fi link",game:"mostly because the game ran late",gpu:"mostly because the graphics card was busy",encode:"mostly because the PC was slow to compress the video",headset:"mostly because the headset was slow to unpack the video",unclear:"with no clear cause"};
 const VERDICT={waiting:"Waiting for the first readings",smooth:"Smooth. Nothing to fix.",minor:"Mostly smooth, with a few hiccups",noticeable:"Noticeable stutter",rough:"Rough"};
+/* what the headset can see, in its own words */
+const SAW={scan:["Scanning for Wi-Fi","while the headset was scanning for Wi-Fi"],weak:["Signal dropped","when the headset's signal dropped"],busy:["Busy channel","when other networks were busy on the channel"],
+  download:["Downloading","while the headset was downloading"],decoder:["Video decoder stuck","when the headset's video decoder got stuck"],hot:["Hot or overloaded","when the headset was hot or overloaded"],loss:["Brief interference","with good signal, so probably brief interference"]};
 const css=v=>`var(--${v})`,clock=t=>Math.floor(t/60)+":"+String(Math.floor(t%60)).padStart(2,"0");
 const day=t=>new Date(t).toLocaleString(undefined,{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"});
 const pct=(a,b)=>b?100*a/b:0,one=v=>(Math.round(v*10)/10).toString();
@@ -65,13 +71,39 @@ function loadText(l){if(!l)return "";const a=[];if(l.gpu>=0)a.push("graphics "+l
 /* one list of things worth looking at: rough 15-second stretches, and hiccups you could have felt */
 function moments(s,felt){const rough=st?st.roughPct:3;
   const L=[];
-  for(const w of s.windows)if(!w.start&&w.bad&&pct(w.bad,w.frames)>=rough)L.push({t:w.t-w.len,end:w.t,cause:w.cause,what:w.bad+" of "+w.frames+" frames late or missing",also:w.also,pc:w.pc,rank:pct(w.bad,w.frames)*10});
+  for(const w of s.windows)if(!w.start&&w.bad&&pct(w.bad,w.frames)>=rough)L.push({t:w.t-w.len,end:w.t,cause:w.cause,what:w.bad+" of "+w.frames+" frames late or missing",also:w.also,pc:w.pc,hs:w.headset,rank:pct(w.bad,w.frames)*10});
   for(const h of s.hiccups){
-    if(h.kind==="lost")L.push({t:h.t,cause:"wifi",what:"Connection lost for "+one(h.ms/1000)+" s",pc:h.pc,rank:1e6});
-    else if(h.kind==="reset")L.push({t:h.t,cause:"wifi",what:"Video had to restart",pc:h.pc,rank:500});
-    else if(h.ms>=felt)L.push({t:h.t,cause:h.kind==="encoder"?"encode":"wifi",what:"Paused for "+Math.round(h.ms)+" ms",pc:h.pc,rank:h.ms});
+    if(h.kind==="lost")L.push({t:h.t,cause:"wifi",what:"Connection lost for "+one(h.ms/1000)+" s",pc:h.pc,hs:h.headset,rank:1e6});
+    else if(h.kind==="reset")L.push({t:h.t,cause:"wifi",what:"Video had to restart",pc:h.pc,hs:h.headset,rank:500});
+    else if(h.ms>=felt)L.push({t:h.t,cause:h.kind==="encoder"?"encode":"wifi",what:"Paused for "+Math.round(h.ms)+" ms",pc:h.pc,hs:h.headset,rank:h.ms});
   }
   return L.sort((a,b)=>b.rank-a.rank).slice(0,25).sort((a,b)=>a.t-b.t);
+}
+function sawText(a){if(!a)return "Not recorded";const L=[];if(a.cause)L.push(SAW[a.cause][0]);if(a.signal!=null)L.push("signal "+Math.round(a.signal)+" dBm");if(a.others!=null)L.push("others "+Math.round(a.others)+"%");const t=L.join(", ")||"Nothing unusual";return t[0].toUpperCase()+t.slice(1)}
+/* the headset's readings, on the same time scale as the chart above */
+function headsetChart(s,felt){
+  const W=940,L=52,H=124,h=s.headset,end=Math.max(s.secs,60),X=t=>L+(W-L)*Math.min(1,Math.max(0,t)/end),x0=X(h.from),x1=X(h.to);
+  const g=sv("svg",{viewBox:`0 0 ${W} ${H}`,role:"img","aria-label":"What the headset saw over the same time: signal, other networks on the channel, its own Wi-Fi scans and its stutters"});
+  const lane=(y,k,t)=>g.append(sv("rect",{x:x0,y,width:Math.max(1,x1-x0),height:k,rx:3,fill:"#16263a"}),sv("text",{x:L-8,y:y+k/2+4,fill:"#a9bbcc","font-size":12,"text-anchor":"end"},t));
+  lane(0,40,"Signal");lane(48,30,"Others");lane(86,10,"Scans");lane(104,14,"Stutters");
+  for(const k of s.hiccups)if(k.ms>=felt||k.kind==="lost"||k.kind==="reset")g.append(sv("line",{x1:X(k.t),x2:X(k.t),y1:0,y2:H-6,stroke:"#ec4b4f","stroke-opacity":.45,"stroke-dasharray":"3 3"}));
+  const Y=v=>38-36*Math.min(1,Math.max(0,(v+85)/50)),w=Math.max(1.2,(W-L)*h.step/end);let d="",on=false;
+  h.bins.forEach((b,i)=>{const x=X(i*h.step);
+    if(b[0]==null)on=false;else{d+=(on?"L":"M")+(x+w/2).toFixed(1)+" "+Y(b[0]).toFixed(1);on=true}
+    if(b[1]){const k=30*Math.min(100,b[1])/100;g.append(sv("rect",{x,y:78-k,width:w,height:k,fill:"var(--others)"}))}
+    if(b[2])g.append(sv("rect",{x,y:86,width:Math.max(2.5,w),height:10,fill:"var(--scan)"}))});
+  if(d)g.append(sv("path",{d,fill:"none",stroke:"var(--headset)","stroke-width":1.8}));
+  for(const m of h.moments){const c=sv("circle",{cx:X(m.t+m.secs/2),cy:111,r:5,fill:"#ec4b4f"});c.append(sv("title",{},clock(Math.max(0,m.t))+": "+(SAW[m.cause]?SAW[m.cause][0]:m.cause==="pc"?"The PC sent less video":"No clear cause")));g.append(c)}
+  return g;
+}
+function bothSides(s){
+  const h=s.headset,L=[],n=h.rough,q=h.reasons;
+  if(!n)L.push("No noticeable pauses fell inside the headset's recording.");
+  else if(!q.length)L.push(n===1?"Nothing stood out on the headset at the one noticeable pause.":`Nothing stood out on the headset at the ${n} noticeable pauses.`);
+  else if(n===1)L.push(`The one noticeable pause came ${SAW[q[0].cause][1]}.`);
+  else L.push(`Of ${n} noticeable pauses, `+q.map(x=>x.n+" came "+SAW[x.cause][1]).join(", ")+".");
+  if(Math.abs(h.shift)>=.5)L.push(`The two clocks were ${one(Math.abs(h.shift))} s apart, so the recording was moved to match.`);
+  return L.join(" ");
 }
 const NS="http://www.w3.org/2000/svg",sv=(t,a,...k)=>{const e=document.createElementNS(NS,t);for(const x in a)e.setAttribute(x,a[x]);e.append(...k);return e};
 function chart(s,felt){
@@ -101,11 +133,13 @@ function draw(){
   const f=(t,d)=>el("div",{},el("dt",{},t),el("dd",{},d));
   out.push(el("dl",{class:"facts"},f("Length",clock(s.secs)),f("Refresh rate",s.hz?s.hz+" Hz":"?"),f("Bitrate",s.bitrate?Math.round(s.bitrate)+" Mbit/s"+(s.auto===0?", fixed":s.auto===1?", automatic":""):"?"),f("Response time",s.ping?one(s.ping)+" ms":"?"),f("Noticeable pauses",String(s.felt))));
   if(s.advice.length)out.push(el("h2",{},s.verdict==="minor"?"If you want it smoother":"What to try"),el("ol",{class:"advice"},...s.advice.map(a=>el("li",{},el("b",{},a.title),el("span",{},a.how)))));
-  out.push(el("h2",{},"Through the session"),el("div",{class:"chart"},chart(s,felt),el("div",{class:"key"},...s.causes.map(c=>el("span",{},el("i",{style:"background:"+css(c.cause)}),CAUSE[c.cause][0]+" ("+c.n+")")),el("span",{},el("i",{style:"background:#ec4b4f;border-radius:50%"}),"Pause you may notice")),el("p",{class:"note"},"Small bars and small dots are normal on any wireless stream.")));
+  out.push(el("h2",{},"Through the session"),el("div",{class:"chart"},chart(s,felt),el("div",{class:"key"},...s.causes.map(c=>el("span",{},el("i",{style:"background:"+css(c.cause)}),CAUSE[c.cause][0]+" ("+c.n+")")),el("span",{},el("i",{style:"background:#ec4b4f;border-radius:50%"}),"Pause you may notice")),el("p",{class:"note"},"Small bars and small dots are normal on any wireless stream."),
+    ...(s.headset?[el("p",{},el("b",{},"From the headset")),headsetChart(s,felt),el("div",{class:"key"},...[["headset","Signal, higher is better"],["others","Other networks using the channel"],["scan","Headset scanning"]].map(([k,t])=>el("span",{},el("i",{style:"background:"+css(k)}),t))),el("p",{class:"note"},bothSides(s))]:[])));
+  if(!s.headset&&!s.live&&!opened&&s.verdict!=="waiting")out.push(el("p",{class:"note"},"Did you record this stream in the headset app too? Press Save files there, then open the stutter-recording file here to see both sides together."));
   const M=moments(s,felt);
-  if(M.length)out.push(el("h2",{},"Moments to look at"),el("div",{class:"tablewrap"},el("table",{},el("thead",{},el("tr",{},...["When","What happened","Main cause","This PC at the time"].map(t=>el("th",{},t)))),el("tbody",{},...M.map(m=>el("tr",{},
-    el("td",{class:"n"},m.end?clock(m.t)+" to "+clock(m.end):clock(m.t)),el("td",{},m.what),el("td",{},el("span",{class:"dot",style:"background:"+css(m.cause)}),CAUSE[m.cause][0]+(m.also?", "+low(m.also):"")),el("td",{},loadText(m.pc)||"Not recorded")))))),
-    ...(M.some(m=>m.pc)?[]:[el("p",{class:"note"},"This app wasn't open during this stream, so it doesn't know how busy the PC was. Open it before you play next time.")]));
+  if(M.length)out.push(el("h2",{},"Moments to look at"),el("div",{class:"tablewrap"},el("table",{},el("thead",{},el("tr",{},...["When","What happened","Main cause","This PC at the time",...(s.headset?["The headset at the time"]:[])].map(t=>el("th",{},t)))),el("tbody",{},...M.map(m=>el("tr",{},
+    el("td",{class:"n"},m.end?clock(m.t)+" to "+clock(m.end):clock(m.t)),el("td",{},m.what),el("td",{},el("span",{class:"dot",style:"background:"+css(m.cause)}),CAUSE[m.cause][0]+(m.also?", "+low(m.also):"")),el("td",{},loadText(m.pc)||"Not recorded"),...(s.headset?[el("td",{},sawText(m.hs))]:[])))))),
+    ...(M.some(m=>m.pc)?[]:[el("p",{class:"note"},"This app wasn't open during this stream, so it doesn't know how busy the PC was. Open it before you play next time, or let it start with SteamVR.")]));
   if(s.previous&&s.frames&&s.verdict!=="waiting"){const q=s.previous,mine=s.felt/(s.secs/600),short=Math.min(q.secs,s.secs)<300,c=(a,b,m)=>short||Math.abs(a-b)<m?"":a<b?"better":"worse";
     out.push(el("h2",{},"Compared with the session before"),el("div",{class:"tablewrap"},el("table",{},el("thead",{},el("tr",{},...["",day(q.when),"This one"].map(t=>el("th",{},t)))),el("tbody",{},
       el("tr",{},el("td",{},"Late or missing frames"),el("td",{},one(q.badPct)+"%"),el("td",{class:c(v,q.badPct,.2)},one(v)+"%")),el("tr",{},el("td",{},"Noticeable pauses per 10 min"),el("td",{},one(q.per10)),el("td",{class:c(mine,q.per10,1)},one(mine))),
@@ -115,18 +149,28 @@ function draw(){
     el("p",{class:"note"},"These come from SteamVR's own labels, grouped by this app. One frame can have more than one cause. The first 15 seconds and the shutdown are left out, because they always look rough."));
   b.replaceChildren(...out);
 }
+let turning=false;
+function drawAuto(){
+  const a=st.auto,ok=a==="on"||a==="off";$("auto").hidden=!ok&&!st.autoProblem;if(turning)return;
+  $("autotext").textContent=a==="on"?"On. The app records every stream by itself, without a window, and quits when SteamVR does. Open it any time to see the results.":"Off. Turn it on and you never have to remember to open the app. It adds itself to SteamVR's own list of start-up apps, runs without a window and quits when SteamVR does.";
+  $("autobtn").textContent=a==="on"?"Turn off":"Turn on";$("autobtn").disabled=false;$("autoproblem").textContent=st.autoProblem||"";
+}
 function report(s){
   const felt=st?st.feltMs:50,L=["Wi-Fi Congestion for PC "+(st?st.version:"")+" report",`Session: ${day(s.when)}, ${clock(s.secs)} long`,`SteamVR ${s.version||"?"}, ${s.gpu||"graphics card unknown"}, ${s.hz||"?"} Hz`,
     `Bitrate: ${s.bitrate||"?"} Mbit/s (${s.auto===0?"fixed":s.auto===1?"automatic":"unknown"}), response ${s.ping||"?"} ms, networks opened: ${s.links}`,`Late or missing: ${s.bad} of ${s.frames} frames (${pct(s.bad,s.frames).toFixed(2)}%)`,`Result: ${VERDICT[s.verdict]}`,`Hiccups: ${s.hiccups.length}, noticeable: ${s.felt}`,"","Causes:"];
   s.causes.forEach(c=>L.push("  "+CAUSE[c.cause][0]+": "+c.n));L.push("","Moments:");
-  moments(s,felt).forEach(m=>L.push(`  ${clock(m.t)}  ${m.what}  [${CAUSE[m.cause][0]}]${m.pc?"  "+loadText(m.pc):""}`));return L.join("\n");
+  moments(s,felt).forEach(m=>L.push(`  ${clock(m.t)}  ${m.what}  [${CAUSE[m.cause][0]}]${m.pc?"  "+loadText(m.pc):""}${m.hs?"  headset: "+sawText(m.hs):""}`));if(s.headset)L.push("","Headset recording: "+bothSides(s));return L.join("\n");
 }
-async function tick(){try{st=await(await fetch("state?id="+encodeURIComponent(chosen),{cache:"no-store"})).json();tick.bad=0;draw()}catch(e){if(++tick.bad===3)toast("The app has stopped. Open it again to carry on.")}setTimeout(tick,2000)}
+async function tick(){try{st=await(await fetch("state?id="+encodeURIComponent(chosen),{cache:"no-store"})).json();tick.bad=0;draw();drawAuto()}catch(e){if(++tick.bad===3)toast("The app has stopped. Open it again to carry on.")}setTimeout(tick,2000)}
 tick.bad=0;
 $("pick").onchange=e=>{const v=e.target.value;key="";if(opened){if(v==="back")opened=null;else{const i=+v.slice(4);opened=[opened[i],...opened.filter((_,j)=>j!==i)]}draw()}else{chosen=v===(st.sessions[0]||{}).id?"":v;fetch("state?id="+encodeURIComponent(chosen)).then(r=>r.json()).then(x=>{st=x;draw()})}};
 $("open").onclick=()=>$("file").click();
-$("file").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f)return;try{const r=await(await fetch("open",{method:"POST",body:f})).json();if(!r.sessions.length)return toast("No streams found in that file. Choose driver_vrlink.txt.");opened=r.sessions;key="";draw()}catch(x){toast("That file couldn't be read")}};
+$("file").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f)return;try{const r=await(await fetch("open",{method:"POST",body:f})).json();if(r.problem)return toast(r.problem);
+  if(r.noMatch)return toast("No stream on this PC between "+day(r.from)+" and "+new Date(r.to).toLocaleTimeString(undefined,{hour:"2-digit",minute:"2-digit"})+".");
+  if(r.id){opened=null;chosen=r.id===st.sessions[0].id?"":r.id;key="";st=await(await fetch("state?id="+encodeURIComponent(chosen))).json();draw();return toast("Headset recording added")}
+  if(!r.sessions.length)return toast("No streams found in that file. Choose driver_vrlink.txt, or a stutter-recording from the headset.");opened=r.sessions;key="";draw()}catch(x){toast("That file couldn't be read")}};
 $("copy").onclick=async()=>{const s=opened?opened[0]:st.session;try{await navigator.clipboard.writeText(report(s));toast("Report copied. It has no network addresses or serial numbers.")}catch(e){toast("Copying was blocked. Click the window and try again.")}};
-$("quit").onclick=async()=>{try{await fetch("quit",{method:"POST"})}catch(e){}tick.bad=-1e9;$("body").replaceChildren(el("p",{class:"empty"},"The app has closed. You can close this window."));window.close()};
+$("autobtn").onclick=async()=>{const want=st.auto==="on"?"off":"on";turning=true;$("autobtn").disabled=true;$("autobtn").textContent="Asking SteamVR…";try{st=await(await fetch("autostart/"+want+"?id="+encodeURIComponent(chosen),{method:"POST"})).json()}catch(e){toast("That didn't work. Try again.")}turning=false;drawAuto()};
+$("quit").onclick=async()=>{try{await fetch("quit",{method:"POST"})}catch(e){}tick.bad=-1e9;$("auto").hidden=true;$("body").replaceChildren(el("p",{class:"empty"},"The app has closed. You can close this window."));window.close()};
 new EventSource("live");tick();
 </script></body></html>

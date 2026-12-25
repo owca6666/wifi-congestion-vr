@@ -90,7 +90,7 @@ Press **Start recording**, stream from your PC and leave the app open in the bac
 | A Wi-Fi hiccup, with good signal | Brief interference |
 | The PC sent less video | A loading screen, the game, or the PC holding back after a Wi-Fi hiccup. The Windows app can tell these apart |
 
-Change one thing, record again and press **Compare** to see if it helped. **Save report** puts a text file in Downloads that's safe to post: it has no network names, addresses or serial numbers. The recorder also warns you if video seems to be sent over the adapter and home Wi-Fi at the same time.
+Change one thing, record again and press **Compare** to see if it helped. **Save files** puts two files in Downloads: a report to read or post, and a recording for the [Windows app](#see-both-sides-together). Neither has network names, addresses or serial numbers. The recorder also warns you if video seems to be sent over the adapter and home Wi-Fi at the same time.
 
 The app's own Wi-Fi scans wait while a PC stream or a recording is running, so it stays out of the way.
 
@@ -109,6 +109,8 @@ The app's own Wi-Fi scans wait while a PC stream or a recording is running, so i
 
 Closing the window quits the app. It saves what it has recorded so far.
 
+**Don't want to open it each time?** Turn on **Start with SteamVR** at the bottom of the app. It then records every stream by itself, without a window, and quits when SteamVR does. Open the app any time to see the results.
+
 ### What it shows
 
 **Moments to look at** lists each rough patch and noticeable pause, with its main cause and how busy your PC was at the time.
@@ -118,6 +120,19 @@ Closing the window quits the app. It saves what it has recorded so far.
 **Compared with the session before** shows whether your change helped.
 
 <img src="docs/pc-compare.png" width="760" alt="Late frames fell from about 1% to 0.1% after lowering the bitrate from 300 to 180 Mbit/s">
+
+### See both sides together
+
+Record a stream in the headset app too, and you can put both on one timeline. The PC knows a pause came from the Wi-Fi link. The headset knows whether it was scanning, lost signal or shared the channel at that moment.
+
+![Late frames on the PC above the headset's signal, channel use and scans, with three pauses lining up with scans](docs/pc-both.png)
+
+1. In the headset app, press **Start recording** under **PC link > Stutter recorder**, then stream as usual.
+2. Afterwards, press **Stop**, then **Save files**.
+3. Copy the `stutter-recording` file from the headset's Downloads folder to your PC, for example with a microSD card or cloud storage.
+4. In the Windows app, press **Open a file** and choose it. The app finds the right stream by its time, and lines up the two clocks if they differ.
+
+### What the causes mean
 
 | Cause | What it means |
 | --- | --- |
@@ -131,9 +146,9 @@ Closing the window quits the app. It saves what it has recorded so far.
 ### Good to know
 
 - It keeps your last 30 sessions. Pick an older one from the list at the top.
-- **Copy report** gives a summary that's safe to post: it has no network addresses or serial numbers. **Open a log file** reads a `driver_vrlink.txt` from someone else.
+- **Copy report** gives a summary that's safe to post: it has no network addresses or serial numbers. **Open a file** also reads a `driver_vrlink.txt` from someone else.
 - Its results come from SteamVR's own streaming log. It also notes how busy your processor and memory are, and your graphics card if it's an NVIDIA one.
-- It needs no admin rights, changes no settings and sends nothing anywhere. To remove it, quit it, then delete the `.exe` and the folder `%LOCALAPPDATA%\WifiCongestionPC`.
+- It needs no admin rights and sends nothing anywhere. The only setting it can change is **Start with SteamVR**, which is off until you turn it on. To remove the app, turn that off, quit it, then delete the `.exe` and the folder `%LOCALAPPDATA%\WifiCongestionPC`.
 
 ## The menu
 

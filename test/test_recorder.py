@@ -80,6 +80,9 @@ rows[200][s.PC] = 20
 res = s.analyse(rows, [[201, "abort"]], True)
 txt = s.report_text(dict(res, on=False, when=1.8e9, events=True, log=True, secs=400), {"freq": 6135, "channel": 37, "width": 160, "bssid": "aa:bb"})
 ck("report", "Stutters: 1" in txt and "Video lost" in txt and "channel 37" in txt and "aa:bb" not in txt, txt)
+d = s.for_pc(1.8e9, [[1.0, 200, 1, -50, -48, 0, 20, 1900, 5, 30, 0], [2.0, 190, 1, -51]], [[1.5, "retry"]], dict(res, channel=37))
+ck("file for the PC app", d["kind"] == "wifi-congestion-recording" and len(d["rows"][0]) == len(d["rows"][1]) == 8 and d["rows"][0][:3] == [1.0, 200, -50]
+   and d["faults"] == [{"t": 1.5, "kind": "retry"}] and set(d["moments"][0]) == {"t", "secs", "cause", "sure"}, d)
 ck("summary", s.summary(res, 1, 37)["causes"] == {"loss": 1} and s.summary(res, 1, 37)["stream"] >= 399)
 d = tempfile.mkdtemp()
 path = os.path.join(d, "vrlink.txt")

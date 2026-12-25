@@ -8,7 +8,7 @@ if you press Update now.
 import argparse, bisect, glob, json, os, re, shutil, signal, socket, statistics, subprocess, sys, tempfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.7.2"
+VERSION = "1.8"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
@@ -591,6 +591,18 @@ def report_text(info, pc):
     return "\n".join(out) + "\n"
 
 
+def for_pc(when, rows, faults, info):
+    """The recording itself, for the Windows app to lay over its own timeline.
+    Readings, times and causes only: no network names, addresses or serial numbers."""
+    src, sig = (PC, PC_SIG) if info["source"] == "pc" else (HOME, HOME_SIG)
+    rows = [list(r) + [None] * (11 - len(r)) for r in rows]
+    return {"kind": "wifi-congestion-recording", "format": 1, "version": VERSION, "when": round(when, 2),
+            "source": info["source"], "channel": info.get("channel") or 0,
+            "rows": [[r[T], r[src], r[sig], r[SCAN], r[GAP], r[OTHERS], r[CPU], r[HOT]] for r in rows],
+            "faults": [{"t": t, "kind": k} for t, k in faults],
+            "moments": [{k: m[k] for k in ("t", "secs", "cause", "sure")} for m in info["moments"]]}
+
+
 def read_number(path):
     try:
         with open(path) as f:
@@ -633,6 +645,9 @@ class Recorder:
         path = os.path.join(folder, "stutter-report-%s.txt" % time.strftime("%Y-%m-%d-%H%M", time.localtime(self.when)))
         with open(path, "w") as f:
             f.write(report_text(self.info(), dict(self.scanner.state.get("pc") or {}, **({"channel": self.channel} if self.channel else {}))))
+        data = path.replace("stutter-report-", "stutter-recording-").replace(".txt", ".json")
+        with open(data, "w") as f:
+            json.dump(for_pc(self.when, self.rows, self.faults, self.info()), f, separators=(",", ":"))
         return path
 
     def start(self):

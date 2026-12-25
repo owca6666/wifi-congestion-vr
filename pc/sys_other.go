@@ -77,3 +77,29 @@ func windowOpen() bool {
 func showError(text string) { fmt.Fprintln(os.Stderr, text) }
 
 func dataDir() string { return home(".local", "share", "wifi-congestion-pc") }
+
+// SteamVR's side is only real on Windows. The tests stand in for it with files.
+func vrRunning() bool {
+	_, err := os.Stat(os.Getenv("WCPC_TEST_VR"))
+	return err == nil
+}
+
+func steamVRList(what string) int {
+	f := os.Getenv("WCPC_TEST_LIST")
+	if f == "" {
+		return noSteamVR
+	}
+	switch what {
+	case "on":
+		b, _ := os.ReadFile(manifestPath())
+		os.WriteFile(f, b, 0o600)
+	case "off":
+		os.Remove(f)
+	case "crash":
+		panic("test")
+	}
+	if _, err := os.Stat(f); err == nil {
+		return isOn
+	}
+	return isOff
+}

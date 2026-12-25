@@ -175,7 +175,7 @@ if you press Update now.
 import argparse, bisect, glob, json, os, re, shutil, signal, socket, statistics, subprocess, sys, tempfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.7.2"
+VERSION = "1.8"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
@@ -758,6 +758,18 @@ def report_text(info, pc):
     return "\n".join(out) + "\n"
 
 
+def for_pc(when, rows, faults, info):
+    """The recording itself, for the Windows app to lay over its own timeline.
+    Readings, times and causes only: no network names, addresses or serial numbers."""
+    src, sig = (PC, PC_SIG) if info["source"] == "pc" else (HOME, HOME_SIG)
+    rows = [list(r) + [None] * (11 - len(r)) for r in rows]
+    return {"kind": "wifi-congestion-recording", "format": 1, "version": VERSION, "when": round(when, 2),
+            "source": info["source"], "channel": info.get("channel") or 0,
+            "rows": [[r[T], r[src], r[sig], r[SCAN], r[GAP], r[OTHERS], r[CPU], r[HOT]] for r in rows],
+            "faults": [{"t": t, "kind": k} for t, k in faults],
+            "moments": [{k: m[k] for k in ("t", "secs", "cause", "sure")} for m in info["moments"]]}
+
+
 def read_number(path):
     try:
         with open(path) as f:
@@ -800,6 +812,9 @@ class Recorder:
         path = os.path.join(folder, "stutter-report-%s.txt" % time.strftime("%Y-%m-%d-%H%M", time.localtime(self.when)))
         with open(path, "w") as f:
             f.write(report_text(self.info(), dict(self.scanner.state.get("pc") or {}, **({"channel": self.channel} if self.channel else {}))))
+        data = path.replace("stutter-report-", "stutter-recording-").replace(".txt", ".json")
+        with open(data, "w") as f:
+            json.dump(for_pc(self.when, self.rows, self.faults, self.info()), f, separators=(",", ":"))
         return path
 
     def start(self):
@@ -1620,7 +1635,7 @@ async function act(id){
   if(id==="clear")tiles.clear();
   if(id==="mprev"||id==="mnext"){const n=rec.moments.length;moment=(moment+(id==="mnext"?1:n-1))%n}
   if(id==="olderrec")older=(older+1)%rec.past.length;
-  if(id==="report")try{if(!demo){const f=(await call("api/rec/report",true)).path;notice="Saved to "+f.replace(/^\/home\/[^/]+\//,"")}else notice="This is a preview, so that button does nothing here"}catch(e){notice="The report couldn't be saved"}
+  if(id==="report")try{if(!demo){await call("api/rec/report",true);notice="Saved a report and a PC app file to Downloads"}else notice="This is a preview, so that button does nothing here"}catch(e){notice="The report couldn't be saved"}
   if(id==="install"&&!demo)try{S=await call("api/updates/install",true)}catch(e){}
   if(id==="recstart")moment=0;
   if(id==="names"){hideNames=!hideNames;remember("hideNames",hideNames)}
@@ -2019,7 +2034,7 @@ function drawRecorder(dim){
       Object.entries(by).sort((a,b)=>b[1]-a[1]).slice(0,3).forEach(([k,n])=>L.push(n+" ×  "+CAUSES[k][0]));
       row.push(["page:recd","Details"]);
     }
-    if(!q.on&&q.typical){if((q.past||[]).length)row.push(["page:reccmp","Compare"]);row.push(["report","Save report"])}
+    if(!q.on&&q.typical){if((q.past||[]).length)row.push(["page:reccmp","Compare"]);row.push(["report","Save files"])}
     if(q.double)L.push("Video may be sent twice. Try streaming with home Wi-Fi off.");
     else if(q.typical&&!q.log&&q.secs>20)L.push("The headset's streaming log wasn't available, so causes are less certain.");
     else if(q.typical&&!M.length&&q.repaired)L.push("Lost data was repaired in time "+q.repaired+" times.");

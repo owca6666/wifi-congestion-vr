@@ -23,16 +23,19 @@ type Window struct {
 	Also   string         `json:"also,omitempty"`
 	Start  bool           `json:"start,omitempty"`
 	PC     *Load          `json:"pc,omitempty"`
+	// What the headset saw, if a recording from it was opened. Worked out each time, never saved.
+	Headset *At `json:"headset,omitempty"`
 }
 
 type Hiccup struct {
-	T    float64 `json:"t"`
-	Ms   float64 `json:"ms"`
-	Ping float64 `json:"ping"`
-	From float64 `json:"from"`
-	To   float64 `json:"to"`
-	Kind string  `json:"kind"` // "hiccup", "reset", "encoder" or "lost"
-	PC   *Load   `json:"pc,omitempty"`
+	T       float64 `json:"t"`
+	Ms      float64 `json:"ms"`
+	Ping    float64 `json:"ping"`
+	From    float64 `json:"from"`
+	To      float64 `json:"to"`
+	Kind    string  `json:"kind"` // "hiccup", "reset", "encoder" or "lost"
+	PC      *Load   `json:"pc,omitempty"`
+	Headset *At     `json:"headset,omitempty"`
 }
 
 type Session struct {
@@ -56,6 +59,7 @@ type Session struct {
 	Causes   []Share   `json:"causes"`
 	Felt     int       `json:"felt"`
 	Previous *Brief    `json:"previous,omitempty"`
+	Headset  *Headset  `json:"headset,omitempty"`
 }
 
 type Share struct {
