@@ -26,7 +26,7 @@ import (
 
 const (
 	appName = "Wi-Fi Congestion for PC"
-	version = "1.4"
+	version = "1.5"
 	port    = 47814
 	keep    = 30 // finished sessions to remember
 )
@@ -58,6 +58,7 @@ type App struct {
 	autoProblem string
 	asked       bool
 
+	updates   Updates
 	linked    bool             // the headset app answered over the adapter
 	fetched   map[int64]string // what was last taken of each recording; only fetchLoop uses it
 	fetchDone chan struct{}
@@ -413,7 +414,7 @@ func (a *App) state(pick string) any {
 		}
 	}
 	return map[string]any{"app": appName, "version": version, "log": a.path != "", "streaming": a.streaming(),
-		"sessions": items, "session": cur, "feltMs": feltMs, "roughPct": roughPct, "auto": a.auto, "autoProblem": a.autoProblem, "linked": a.linked}
+		"sessions": items, "session": cur, "feltMs": feltMs, "roughPct": roughPct, "auto": a.auto, "autoProblem": a.autoProblem, "linked": a.linked, "updates": a.updates}
 }
 
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -499,6 +500,9 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "POST /autostart/on", "POST /autostart/off":
 		a.autostart(strings.TrimPrefix(r.URL.Path, "/autostart/"))
 		send(a.state(r.URL.Query().Get("id")))
+	case "POST /updates/on", "POST /updates/off":
+		a.setUpdates(strings.HasSuffix(r.URL.Path, "/on"))
+		send(a.state(r.URL.Query().Get("id")))
 	case "POST /quit":
 		send(true)
 		a.stop()
@@ -514,6 +518,9 @@ func (a *App) view(n int) {
 	if n > 0 && a.auto == "" && !a.asked {
 		a.asked = true
 		go a.autostart("status")
+	}
+	if n > 0 {
+		go a.checkUpdates()
 	}
 	if a.viewers == 0 { // closed, or only reloading: wait a moment to see
 		a.leave = time.Now().Add(4 * time.Second)
@@ -559,6 +566,7 @@ func main() {
 	a := &App{parser: &Parser{}, leave: time.Now().Add(2 * time.Minute), quit: make(chan struct{}), quiet: arg == quietly,
 		fetched: map[int64]string{}, fetchDone: make(chan struct{})}
 	a.load()
+	a.loadSettings()
 	a.loadRecordings()
 	// The session before last is still in SteamVR's previous log.
 	for _, d := range steamDirs() {

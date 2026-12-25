@@ -147,3 +147,5 @@ func dataDir() string {
 }
 
 func testHeadset() string { return "" }
+
+func testSite() string { return "" }
