@@ -4,9 +4,9 @@ See the Wi-Fi around you in VR, map it across your room, and find out why your P
 
 ![Wi-Fi networks shown as solid shapes on a panel around you, with a colour strip showing how crowded each channel is](docs/networks.png)
 
-*All screenshots use made-up networks.*
+*All screenshots use made-up networks and streams.*
 
-**[Install](#install)** · **[What it does](#what-it-does)** · **[The menu](#the-menu)** · **[Limits](#limits)** · **[Privacy](#privacy)** · **[Troubleshooting](#troubleshooting)**
+**[Install](#install)** · **[What it does](#what-it-does)** · **[Windows app](#windows-app)** · **[The menu](#the-menu)** · **[Limits](#limits)** · **[Privacy](#privacy)** · **[Troubleshooting](#troubleshooting)**
 
 ## At a glance
 
@@ -96,14 +96,44 @@ The app's own Wi-Fi scans wait while a PC stream or a recording is running, so i
 
 ## Windows app
 
-An optional companion for the PC you stream from. The headset can see that the PC sent less video, but not why. This app reads SteamVR's own streaming log and shows whether the game, the graphics card, video compression, the Wi-Fi link or the headset was behind each rough patch, with what to try.
+**Wi-Fi Congestion for PC** is an optional companion for the PC you stream from. The headset can see that the PC sent less video, but not why. This app shows whether each rough patch came from the Wi-Fi link, the game, the graphics card, video compression or the headset, and what to try.
 
-- Download `wifi-congestion-pc.zip` from the [latest release](https://github.com/owca6666/wifi-congestion-vr/releases/latest) and unzip it.
-- Open `wifi-congestion-pc.exe` before you play. It fills in while you stream, and also shows how busy the PC was. Graphics card readings need an NVIDIA card.
-- Leave its window open or minimised while you play. Closing the window quits the app, and it saves what it has recorded so far.
-- It keeps your last 30 sessions and compares each one with the session before.
-- **Open a log file** reads a `driver_vrlink.txt` from someone else. **Copy report** gives a summary that's safe to post.
-- It needs no installation or admin rights, changes no settings, and sends nothing anywhere. Windows may warn about an unknown publisher, because the app isn't signed.
+![A 15-minute stream summed up as mostly smooth, with one tip and a chart of late frames coloured by cause](docs/pc-overview.png)
+
+### How to use it
+
+1. Download `wifi-congestion-pc.zip` from the [latest release](https://github.com/owca6666/wifi-congestion-vr/releases/latest), unzip it and open `wifi-congestion-pc.exe`. There's nothing to install. Windows may warn about an unknown publisher, because the app isn't signed.
+2. Leave its window open or minimised, and stream to your Steam Frame as usual. The first results appear about 15 seconds after the stream starts.
+3. When you finish, read the summary at the top. If it says **Smooth. Nothing to fix.**, you're done. Otherwise, try the first tip.
+4. Play the same game again for at least 5 minutes and check **Compared with the session before**.
+
+Closing the window quits the app. It saves what it has recorded so far.
+
+### What it shows
+
+**Moments to look at** lists each rough patch and noticeable pause, with its main cause and how busy your PC was at the time.
+
+<img src="docs/pc-moments.png" width="760" alt="A table of rough moments. Some were caused by the Wi-Fi link, others by the graphics card at 99%">
+
+**Compared with the session before** shows whether your change helped.
+
+<img src="docs/pc-compare.png" width="760" alt="Late frames fell from about 1% to 0.1% after lowering the bitrate from 300 to 180 Mbit/s">
+
+| Cause | What it means |
+| --- | --- |
+| Wi-Fi link | Frames sent late, sent again, or held back after a hiccup |
+| Game ran late | The game didn't finish its picture in time |
+| Graphics card | The graphics card was too busy |
+| Compressing video | The PC was slow to pack the video |
+| Headset | The headset was slow to unpack the video |
+| Unclear | SteamVR gave no useful reason |
+
+### Good to know
+
+- It keeps your last 30 sessions. Pick an older one from the list at the top.
+- **Copy report** gives a summary that's safe to post: it has no network addresses or serial numbers. **Open a log file** reads a `driver_vrlink.txt` from someone else.
+- Its results come from SteamVR's own streaming log. It also notes how busy your processor and memory are, and your graphics card if it's an NVIDIA one.
+- It needs no admin rights, changes no settings and sends nothing anywhere. To remove it, quit it, then delete the `.exe` and the folder `%LOCALAPPDATA%\WifiCongestionPC`.
 
 ## The menu
 
