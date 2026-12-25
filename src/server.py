@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """Wi-Fi Congestion VR: reads nearby Wi-Fi with nmcli/iw and serves the VR page.
 
-Listens on this device only. Nothing is stored or sent anywhere.
+Listens on this device only. Wi-Fi data never leaves it. The only internet request is the
+optional update check, which downloads a version number from GitHub.
 """
 import argparse, json, os, re, shutil, socket, statistics, subprocess, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.4"
+VERSION = "1.5"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
+DATA = os.path.join(HERE, "data")
+VERSION_URL = "https://raw.githubusercontent.com/owca6666/wifi-congestion-vr/main/VERSION"
+REC_LIMIT = 3 * 3600  # a forgotten recording stops by itself
 CHROMIUM = "org.chromium.Chromium"
 SCAN_EVERY = 30      # seconds between scans
 LAG_IDLE = 3         # stop measuring lag when the page has not asked for this long
@@ -228,6 +232,220 @@ def merge(aps, extra):
     return aps
 
 
+def load_json(name, default):
+    try:
+        with open(os.path.join(DATA, name)) as f:
+            val = json.load(f)
+        return val if isinstance(val, type(default)) else default
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(name, val):
+    try:
+        os.makedirs(DATA, exist_ok=True)
+        tmp = os.path.join(DATA, name + ".tmp")
+        with open(tmp, "w") as f:
+            json.dump(val, f)
+        os.replace(tmp, os.path.join(DATA, name))
+    except OSError as e:
+        print("Can't save %s: %s" % (name, e), flush=True)
+
+
+class Updates:
+    """Optional: off until the person turns it on."""
+
+    def __init__(self):
+        self.on = bool(load_json("settings.json", {}).get("updates"))
+        self.latest = self.error = None
+        if self.on:
+            self.check()
+
+    def set(self, on):
+        self.on = on
+        save_json("settings.json", {"updates": on})
+        if on:
+            self.check()
+
+    def check(self):
+        threading.Thread(target=self._check, daemon=True).start()
+
+    def _check(self):
+        try:
+            with urllib.request.urlopen(VERSION_URL, timeout=10) as r:
+                text = r.read(40).decode("ascii", "replace").strip()
+            if not re.fullmatch(r"\d+(\.\d+){1,3}", text):
+                raise ValueError("unexpected answer")
+            self.latest, self.error = text, None
+        except Exception as e:
+            self.error = str(e)
+
+    def info(self):
+        def key(v):
+            return [int(x) for x in v.split(".")]
+        new = self.on and self.latest and key(self.latest) > key(VERSION)
+        return {"on": self.on, "new": self.latest if new else None, "checked": self.latest is not None,
+                "failed": self.error is not None}
+
+
+def analyse(rows):
+    """Find moments when a steady stream suddenly slowed down.
+
+    rows: [time, PC link Mbit/s, home Wi-Fi Mbit/s, PC link dBm, home dBm, scanning]
+    """
+    if not rows:
+        return {"source": "pc", "typical": None, "dips": [], "buckets": []}
+    src = 1 if sum(r[1] or 0 for r in rows) >= sum(r[2] or 0 for r in rows) else 2
+    speed = [r[src] or 0 for r in rows]
+    sigs = [r[src + 2] for r in rows if r[src + 2] is not None]
+    usual_sig = statistics.median(sigs) if sigs else None
+    low, bases = [False] * len(rows), [0] * len(rows)
+    for i in range(10, len(rows)):
+        base = bases[i] = statistics.median(speed[max(0, i - 40):i])
+        low[i] = base >= 10 and speed[i] < 0.6 * base
+    dips, i = [], 0
+    while i < len(rows):
+        if not low[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < len(rows) and any(low[j + 1:j + 4]):
+            j += 1
+        secs = rows[j][0] - rows[i][0] + 1
+        after = speed[j + 1:j + 6]
+        # If it never picks up again, the stream was stopped or paused: not a stutter.
+        if secs <= 30 and len(after) >= 3 and statistics.median(after) >= 0.6 * bases[i]:
+            near = rows[max(0, i - 2):j + 1]
+            sig = [r[src + 2] for r in near if r[src + 2] is not None]
+            if any(r[5] for r in near):
+                cause = "scan"
+            elif sig and (min(sig) < -70 or min(sig) <= usual_sig - 8):
+                cause = "weak"
+            else:
+                cause = "other"
+            dips.append({"t": rows[i][0], "secs": secs, "cause": cause})
+        i = j + 1
+    active = [v for v in speed if v >= 10]
+    n = min(220, len(rows))
+    buckets = []
+    for b in range(n):
+        lo, hi = b * len(rows) // n, max(b * len(rows) // n + 1, (b + 1) * len(rows) // n)
+        t0, t1 = rows[lo][0], rows[hi - 1][0]
+        buckets.append([round(min(speed[lo:hi]), 1), round(statistics.median(speed[lo:hi]), 1),
+                        int(any(r[5] for r in rows[lo:hi])),
+                        int(any(d["t"] <= t1 and d["t"] + d["secs"] > t0 for d in dips))])
+    return {"source": "pc" if src == 1 else "home", "typical": round(statistics.median(active)) if active else None,
+            "dips": dips, "buckets": buckets}
+
+
+class Recorder:
+    """Notes once a second how fast data arrives, without sending anything itself."""
+
+    def __init__(self, scanner):
+        self.scanner = scanner
+        old = load_json("recording.json", {})
+        self.rows, self.when = old.get("rows", []), old.get("when")
+        self.events = old.get("events", False)
+        self.on = self.busy = False
+        self.thread = None
+        self.cache = (None, None)
+
+    def start(self):
+        if self.on:
+            return
+        self.finish()
+        self.rows, self.when, self.on, self.events = [], time.time(), True, False
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self.on = False
+
+    def finish(self):
+        """Wait until the recording is on disk."""
+        if self.thread:
+            self.thread.join(15)
+
+    def _listen(self, proc):
+        """The headset's own Wi-Fi scans are a known cause of stutter, so note when they run."""
+        for line in proc.stdout:
+            if "scan started" in line:
+                self.busy = True
+            elif "scan finished" in line or "scan aborted" in line:
+                self.busy = False
+
+    @staticmethod
+    def _bytes(dev):
+        try:
+            with open("/sys/class/net/%s/statistics/rx_bytes" % dev) as f:
+                return int(f.read())
+        except (OSError, ValueError):
+            return None
+
+    def _run(self):
+        mine, proc = self.when, None
+        try:
+            cmd = ["iw", "event"]
+            if shutil.which("stdbuf"):
+                cmd = ["stdbuf", "-oL"] + cmd
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            threading.Thread(target=self._listen, args=(proc,), daemon=True).start()
+        except OSError:
+            pass
+        self.busy = False
+        begin = time.monotonic()
+        last, pc, home, n = {}, None, None, 0
+        while self.on and self.when == mine and time.monotonic() - begin < REC_LIMIT:
+            tick = time.monotonic()
+            if n % 10 == 0:     # the PC link may only appear once streaming starts
+                info = self.scanner.pc_link()
+                pc = info["iface"] if info else None
+                try:
+                    home = self.scanner.state["iface"] or self.scanner.interface()
+                except RuntimeError:
+                    home = None
+            if n == 2:
+                self.events = bool(proc and proc.poll() is None)
+            speeds, now = [], time.time()
+            for dev in (pc, home):
+                count, mbit = self._bytes(dev) if dev else None, None
+                if count is not None:
+                    was = last.get(dev)
+                    if was and 0 < now - was[0] < 5 and count >= was[1]:
+                        mbit = round((count - was[1]) * 8 / 1e6 / (now - was[0]), 2)
+                    last[dev] = (now, count)
+                speeds.append(mbit)
+            sig = None
+            if pc:
+                code, out, _ = run(["iw", "dev", pc, "station", "dump"], 3)
+                found = re.findall(r"(?m)^\s*signal:\s*(-?\d+)", out)
+                sig = max(map(int, found)) if found and not code else None
+            link = self.scanner.link()
+            if n:
+                self.rows.append([round(tick - begin, 1), speeds[0], speeds[1], sig, link["dbm"] if link else None,
+                                  int(self.busy)])
+            n += 1
+            if n % 60 == 0:
+                self._save()
+            time.sleep(max(0.05, 1 - (time.monotonic() - tick)))
+        if proc:
+            proc.terminate()
+        if self.when == mine:
+            self.on = False
+            self._save()
+
+    def _save(self):
+        save_json("recording.json", {"when": self.when, "events": self.events, "rows": self.rows})
+
+    def info(self):
+        rows = list(self.rows)
+        key = (self.when, len(rows))
+        if self.cache[0] != key:
+            self.cache = (key, analyse(rows))
+        return dict(self.cache[1], on=self.on, when=self.when, events=self.events,
+                    secs=round(rows[-1][0]) if rows else 0)
+
+
 class Scanner:
     def __init__(self):
         self.lock = threading.Lock()
@@ -241,6 +459,7 @@ class Scanner:
         self.last_lag = 0.0
         self.lag = {"seq": 0, "ms": None, "got": 0, "sent": 0, "error": None}
         self.heard = {}         # method -> it has worked at least once
+        self.updates = self.recorder = None
 
     def interface(self):
         code, out, err = run(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device"])
@@ -344,7 +563,8 @@ class Scanner:
             now = time.monotonic()
             watched = now - self.last_client < IDLE_AFTER
             due = not self.last_try or now - self.last_try >= SCAN_EVERY
-            measuring = now - self.last_lag < LAG_IDLE and self.last_scan
+            # Hold routine scans while they would disturb a measurement.
+            measuring = (now - self.last_lag < LAG_IDLE or (self.recorder and self.recorder.on)) and self.last_scan
             if watched and (self.want or (due and not self.paused and not measuring)):
                 self.want, self.scanning = False, True
                 try:
@@ -362,6 +582,10 @@ class Scanner:
             s = dict(self.state)
         s.update(paused=self.paused, scanning=self.scanning, version=VERSION,
                  age=round(time.monotonic() - self.last_scan) if self.last_scan else None)
+        if self.updates:
+            s["update"] = self.updates.info()
+        if self.recorder:
+            s["recording"] = self.recorder.on
         return s
 
     def link(self):
@@ -421,6 +645,8 @@ def make_handler(scanner, port):
                 return self.reply(200, scanner.snapshot())
             if self.path == "/api/link":
                 return self.reply(200, {"link": scanner.link()})
+            if self.path == "/api/rec":
+                return self.reply(200, scanner.recorder.info())
             if self.path == "/api/lag":
                 scanner.last_lag = time.monotonic()
                 return self.reply(200, scanner.lag)
@@ -434,6 +660,14 @@ def make_handler(scanner, port):
                 scanner.wake.set()
             elif self.path in ("/api/pause", "/api/resume"):
                 scanner.paused = self.path == "/api/pause"
+            elif self.path in ("/api/updates/on", "/api/updates/off"):
+                scanner.updates.set(self.path.endswith("on"))
+            elif self.path == "/api/rec/start":
+                scanner.recorder.start()
+                return self.reply(200, scanner.recorder.info())
+            elif self.path == "/api/rec/stop":
+                scanner.recorder.stop()
+                return self.reply(200, scanner.recorder.info())
             else:
                 return self.reply(404, {"error": "not found"})
             self.reply(200, scanner.snapshot())
@@ -492,6 +726,7 @@ def main():
             open_browser(args.port)     # already running: just bring up the window
         return
     srv.daemon_threads = True
+    scanner.updates, scanner.recorder = Updates(), Recorder(scanner)
     threading.Thread(target=scanner.loop, daemon=True).start()
     threading.Thread(target=scanner.lag_loop, daemon=True).start()
     if args.no_browser:
@@ -503,7 +738,13 @@ def main():
         return
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
-        sys.exit(open_browser(args.port).wait())
+        code = open_browser(args.port).wait()
+        # A recording carries on without the window. Reopening the app reconnects to it.
+        closed = time.monotonic()
+        while scanner.recorder.on or (scanner.last_client > closed + 5 and time.monotonic() - scanner.last_client < 90):
+            time.sleep(1)
+        scanner.recorder.finish()
+        sys.exit(code)
     except KeyboardInterrupt:
         pass
 

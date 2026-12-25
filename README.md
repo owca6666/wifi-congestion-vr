@@ -26,12 +26,21 @@ bash <(curl -fsSL https://raw.githubusercontent.com/owca6666/wifi-congestion-vr/
 
 ## What you see
 
-- **Networks:** each network is a hump on a ring around you. Width is the channels it uses, height is signal strength. Your own network is green. The strip underneath runs from blue (quiet) to red (crowded).
-- **Control desk:** your network's details, plus a quieter channel for each band if there is one. Point at a hump to see that network instead. To move the desk, hold the trigger on the **Hold to move** bar, or hold the grip button while pointing anywhere on it. The thumbstick brings it nearer or further. It remembers where you put it, and **Recentre** puts it back.
-- **PC link:** a white frame marks the channels the headset uses to talk to its PC adapter, and the desk says whether another network shares them.
-- **PC channel:** compares the 6 GHz channels the PC adapter could use and shows where to change it. The change is made in the Frame's own settings (Settings > Remote Play > Wireless Streaming Adapter), because SteamOS has no documented way for an app to do it.
-- **Room map:** walk around, and floor tiles colour in with your own Wi-Fi signal or latency at each spot. Both are recorded in one walk, and **Show latency** or **Show signal** switches the view. Stand still for two seconds per spot for a good latency reading. **Enter VR and see my room** shows this over your real room, if the browser supports it.
-- **Room brightness:** when you can see your room, the **Room** button switches between dimmed, clear and hidden. The room map always shows the room undimmed, so you can see where you walk.
+- **Networks:** each network is a hump on a ring around you. Width is the channels it uses, height is signal strength. Your own network is green. The strip underneath runs from blue (quiet) to red (crowded). Point at a hump for its details.
+- **What should I fix?** Plain advice for your router and headset, most important first.
+- **Room map:** walk around, and floor tiles colour in with your own Wi-Fi signal and latency at each spot. The best spot to play is marked. Stand still for two seconds per spot for a good latency reading.
+- **Before and after:** save a map, move your router or change its channel, map the room again and press **Compare** to see which spots got better or worse. To line up a map from an earlier session, stand where you stood when you saved it, facing the same way.
+- **PC link:** checks whether other networks share the channels the headset uses to talk to its PC adapter, and compares the 6 GHz channels it could use. You make the change in the Frame's own settings (Settings > Remote Play > Wireless Streaming Adapter), because SteamOS has no documented way for an app to do it.
+- **Stutter recorder:** press **Start recording**, stream from your PC and leave the app open in the background. Afterwards it shows when the stream slowed down, and whether the headset was scanning for Wi-Fi or the signal dropped at that moment.
+
+![Before and after: floor tiles show how much each spot changed](docs/compare.png)
+
+## The menu
+
+- **Move it:** hold the trigger on the **Hold to move** bar, or hold the grip button while pointing at the menu. The thumbstick brings it nearer or further. **Recentre** puts it back.
+- **Room:** switches your real room between dimmed, clear and hidden. If you started without the room view, **See my room** turns it on. The room map starts undimmed so you can see where you walk.
+- **Smaller menu:** a wrist-sized version above your left hand.
+- **More:** hide network names for screenshots, turn the update check on or off, or see the quick guide again.
 
 ![Floor tiles coloured by latency](docs/latency-map.png)
 
@@ -40,11 +49,14 @@ bash <(curl -fsSL https://raw.githubusercontent.com/owca6666/wifi-congestion-vr/
 - The headset can't tell where a signal comes from. A hump's position shows its channel, not where the router is.
 - Congestion scores are estimates from channel overlap, signal strength and reported load. "Airtime in use" is a real reading, but not every router reports it.
 - Latency is the time to your router and back. It doesn't cover your internet connection or the direct link to a PC adapter. The headset's Wi-Fi power saving can add a few milliseconds.
-- Wi-Fi scans can interrupt streaming from a PC. The app scans every 30 seconds while open, so press **Pause scans** or close it when streaming. Scans wait by themselves while the room map is open.
+- The stutter recorder sees how fast data arrives, not the picture. It can't see problems on the PC or in the game.
+- Wi-Fi scans can interrupt streaming from a PC. The app scans every 30 seconds while open, so press **Pause scans** or close it when streaming. Scans wait by themselves while the room map is open or a recording is running.
 
 ## Privacy
 
-The scanner listens on `localhost` only. Network names and readings stay on the headset, and nothing is saved or uploaded. The latency test only contacts your own router.
+The scanner listens on `localhost` only, and your Wi-Fi data never leaves the headset. The latency test only contacts your own router. Saved maps, your last recording and your settings are stored on the headset, and uninstalling removes them. They don't contain network names.
+
+The update check is off unless you turn it on. It downloads one version number from GitHub when the app opens.
 
 ## Troubleshooting
 

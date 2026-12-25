@@ -58,7 +58,26 @@ const pct=v=>Math.round(v*100)+"%";
 
 /* ---------- data ---------- */
 let S={aps:[],survey:{},error:null,paused:false,scanning:false,age:null},link=null,demo=false,loaded=false;
-let mode="spectrum",metric="signal",guide=false,lag=null,hover=null,tiles=new Map(),dirty=true,notice="";
+let mode="spectrum",metric="signal",lag=null,hover=null,tiles=new Map(),dirty=true,notice="";
+/* menu: which tab is open, and which page inside it */
+let tab="net",page="",small=false,tour=-1,rec=null,cmp=null,count=null,picked=0;
+const memory=(k,d)=>{try{const v=JSON.parse(localStorage.getItem(k));return v==null?d:v}catch(e){return d}};
+const remember=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));return true}catch(e){return false}};
+let hideNames=memory("hideNames",false),maps=memory("maps",[]);
+if(!Array.isArray(maps))maps=[];
+/* with names hidden, each network keeps one number for as long as the app is open */
+const numbers=new Map();
+function nameOf(a){
+  if(!hideNames)return a.ssid||"Hidden network";
+  if(sameRouter(a,mine()))return "My network";
+  const k=a.ssid||a.bssid;if(!numbers.has(k))numbers.set(k,numbers.size+1);return "Network "+numbers.get(k);
+}
+function demoRec(){
+  const buckets=[];for(let i=0;i<220;i++){const w=Math.sin(i*.9)*6+Math.sin(i*.37)*5,scan=i%44>38&&i>20,dip=(scan&&i%88<44)||i===130||i===131;
+    buckets.push([dip?55+w:128+w,dip?80+w:150+w,scan?1:0,dip?1:0])}
+  return {on:false,when:Date.now()/1000-4000,secs:1440,events:true,source:"pc",typical:150,buckets,
+    dips:[{t:280,secs:9,cause:"scan"},{t:850,secs:3,cause:"weak"},{t:860,secs:10,cause:"scan"}]};
+}
 function demoState(){
   const A=(ssid,freq,width,centre,dbm,util,stations,inuse)=>({ssid,bssid:"02:00:"+((freq*7+dbm*-13)%89+10)+":"+(ssid.length+10)+":"+(-dbm)+":0"+(inuse?1:2),
     freq,width,centre,dbm,util,stations,inuse:!!inuse,channel:Math.round((freq-(freq<2500?2407:freq<5950?5000:5950))/5)});
@@ -103,7 +122,7 @@ function advise(b){
   if(!nets.length)text="No networks heard here";
   else if(cur&&cur.l-best.l<.1)text="You're already in a good spot";
   else text=(own?"Better: ":"Quietest: ")+blockName(best.k);
-  return {l,text,n:nets.length,own,best};
+  return {l,text,n:nets.length,own,best,cur,move:!!cur&&cur.l-best.l>=.1};
 }
 /* the Frame's own radio link to the PC adapter, checked against everything heard nearby */
 function pcLink(){
@@ -114,7 +133,7 @@ function pcLink(){
   for(let f=lo+10;f<hi;f+=20){t+=load(b,f,false);n++}
   const m=mine(),own=hits.find(a=>m&&sameRouter(a,m)),top=hits[0];
   return {p,b,lo,hi,hits,l:n?t/n:0,text:p.connected===0?"On, but no PC is connected":own?"Your own router overlaps it":!top?"Nobody else heard on it":
-    "Shared with "+(top.ssid?top.ssid.slice(0,14)+(top.ssid.length>14?"…":""):"hidden network")+(hits.length>1?" +"+(hits.length-1):"")};
+    "Shared with "+nameOf(top).slice(0,14)+(nameOf(top).length>14?"…":"")+(hits.length>1?" +"+(hits.length-1):"")};
 }
 /* Channels the PC link could use instead, at its current width. Everything nearby counts, your own router too. */
 function pcOptions(){
@@ -135,20 +154,37 @@ const airtime=a=>{ // measured, if the router or the radio reports it
   return s!=null?{v:s,by:"measured by the headset"}:null;
 };
 
+/* Plain advice, most important first */
+function fixes(){
+  const m=mine(),out=[],pc=pcLink(),o=pcOptions();
+  if(!m)return [{t:"The headset isn't connected to Wi-Fi",how:"Join your home network in the headset's Wi-Fi settings, then scan again."}];
+  const d=link?link.dbm:m.dbm,b=bandOf(m.freq),five=advise(BANDS[0]),two=advise(BANDS[1]);
+  if(d<-70)out.push({t:"Your Wi-Fi signal is weak here ("+d+" dBm)",how:"Move closer to your router, or use the Room map to find a better spot."});
+  if(b.id==="2")out.push({t:"The headset is on the slower 2.4 GHz band",how:five.own?"Join your router's 5 GHz network in the headset's Wi-Fi settings.":"Turn on 5 GHz on your router if it has it, then join that network."});
+  if(b.id==="6"&&!pc.off&&pc.p.freq>5925)out.push({t:"Home Wi-Fi and the PC link are both on 6 GHz",how:"Connect the headset to your 5 GHz network, so the PC adapter has 6 GHz to itself."});
+  const others=(a)=>S.aps.filter(x=>bandOf(x.freq)===bandOf(a.freq)&&!sameRouter(x,m)&&Math.min(x.centre+x.width/2,a.centre+a.width/2)-Math.max(x.centre-x.width/2,a.centre-a.width/2)>1).sort((x,y)=>y.dbm-x.dbm);
+  const shared=a=>{const h=others(a);return h.length?" with "+nameOf(h[0])+(h.length>1?" and "+(h.length-1)+" more":""):""};
+  if(five.move)out.push({t:"Your 5 GHz shares channel "+five.own.channel+shared(five.own),how:"In your router's settings, change 5 GHz to channel "+five.best.k[0]+"."});
+  if(o&&o.move)out.push({t:"The PC link shares its channels"+(pc.hits.length?" with "+nameOf(pc.hits[0]):""),how:"Channel "+o.best.ch+" looks quieter. Open PC link for the steps."});
+  if(two.own&&two.own.width>20)out.push({t:"Your 2.4 GHz network is too wide for a busy band",how:"In your router's settings, set the 2.4 GHz width to 20 MHz."});
+  if(two.move)out.push({t:"Your 2.4 GHz shares channel "+two.own.channel+shared(two.own),how:"In your router's settings, change 2.4 GHz to channel "+two.best.k[0]+"."});
+  return out;
+}
+
 /* ---------- networking ---------- */
 async function call(path,post){
   const r=await fetch(path,{method:post?"POST":"GET",cache:"no-store"});
   if(!r.ok)throw Error(r.status);
   return r.json();
 }
-function useDemo(){demo=true;loaded=true;S=demoState();link={dbm:-47,bssid:S.aps[0].bssid,freq:5180};lag={ms:4.2,got:5,sent:5};rebuild()}
+function useDemo(){demo=true;loaded=true;S=demoState();link={dbm:-47,bssid:S.aps[0].bssid,freq:5180};lag={ms:4.2,got:5,sent:5};rec=demoRec();S.update={on:false};rebuild()}
 let stateKey="",misses=0;
 async function pollState(){
   if(!demo)try{
     S=await call("api/state");misses=0;
     if(S.age!=null||S.error)loaded=true;
     if(S.version)document.title="Wi-Fi Congestion VR "+S.version;
-    const key=JSON.stringify([S.aps,S.error,S.paused,S.scanning]);
+    const key=JSON.stringify([S.aps,S.error,S.paused,S.scanning,S.update,S.recording]);
     if(key!==stateKey){stateKey=key;rebuild()}
   }catch(e){
     if(!loaded&&!misses&&location.protocol==="file:")useDemo();
@@ -172,18 +208,41 @@ async function pollLag(){
   }catch(e){}
   setTimeout(pollLag,400);
 }
+async function pollRec(){
+  if(!demo&&loaded&&tab==="pc"&&page==="rec")try{rec=await call("api/rec");dirty=true}catch(e){}
+  setTimeout(pollRec,1500);
+}
 async function act(id){
   notice="";
-  if(id==="mode")mode=mode==="map"?"spectrum":"map";
+  if(id==="mode")id=tab==="map"?"tab:net":"tab:map";
+  if(id.startsWith("tab:")){tab=id.slice(4);page="";count=null;mode=tab==="map"?"map":"spectrum"}
+  if(id.startsWith("page:"))page=id.slice(5);
+  if(id.startsWith("pick:"))picked=+id.slice(5);
   if(id==="clear")tiles.clear();
-  if(id==="mode")guide=false;
-  if(id==="guide")guide=!guide;
+  if(id==="names"){hideNames=!hideNames;remember("hideNames",hideNames)}
+  if(id==="small")small=!small;
+  if(id==="tour")tour=0;
+  if(id==="tournext")tour++;
+  if(id==="tourskip"||id==="upyes"||id==="upno"){tour=-1;remember("toured",true)}
+  if(id==="save"){if(tiles.size)countdown("save",saveMap);else notice="Walk around first, then save the map"}
+  if(id==="compare"){const m=maps[picked];if(m){if(m.sid===sid)startCompare(m,m.pose);else countdown("line up",p=>startCompare(m,p))}}
+  if(id==="delete"){maps.splice(picked,1);remember("maps",maps);picked=0;if(!maps.length)page=""}
+  if(id==="stopcmp")cmp=null;
+  if(id==="cmpview")cmp.view={change:"before",before:"after",after:"change"}[cmp.view];
+  if(id==="cancel")count=null;
   if(id==="metric")metric=metric==="lag"?"signal":"lag";
-  if(id==="room")dimStep=(dimStep+1)%3;
+  if(id==="room"){
+    if(!see){toAR=true;xr.end();return}
+    if(mode==="map"){mapDim=1-mapDim;remember("mapDim",mapDim)}else{dimStep=(dimStep+1)%3;remember("dim",dimStep)}
+  }
   if(id==="centre"){wantCentre=true;panel=[...DESK0];look=null;try{localStorage.removeItem("desk")}catch(e){}}
   if(id==="exit"&&xr)xr.end();
   if(id==="demo")useDemo();
   if((id==="scan"||id==="pause")&&!demo)try{S=await call(id==="scan"?"api/scan":S.paused?"api/resume":"api/pause",true)}catch(e){}
+  if(!demo&&(id==="recstart"||id==="recstop"))try{rec=await call(id==="recstart"?"api/rec/start":"api/rec/stop",true);S.recording=rec.on}catch(e){}
+  if(!demo&&(id==="upyes"||id==="upno"||id==="updates")){const on=id==="upyes"||(id==="updates"&&!(S.update&&S.update.on));
+    try{S=await call("api/updates/"+(on?"on":"off"),true)}catch(e){}}
+  if(demo&&/^(recst|up)/.test(id))notice="This is a preview, so that button does nothing here";
   if(demo&&id==="pause")S.paused=!S.paused;
   rebuild();
 }
@@ -310,7 +369,7 @@ function buildRing(){
   // names: strongest first, moved up when they would collide, dropped if there is no room
   for(const a of [...aps].sort((x,y)=>(y.bssid===hover)-(x.bssid===hover))){
     const b=bandOf(a.freq),own=me&&a.bssid===me.bssid,hot=a.bssid===hover,ang=bearing(b,clamp(a.centre,b.lo,b.hi));
-    let name=a.ssid||"Hidden network";if(name.length>20)name=name.slice(0,19)+"…";
+    let name=nameOf(a);if(name.length>20)name=name.slice(0,19)+"…";
     const l=label(name+"  "+a.dbm,hot||own?"#06231a":"#ffffff",hot?"#ffffff":own?"#5ef0c0":"#0b111a"),h=.105,w=h*l.r/R/2+.008;
     let y=y0+topOf(a)+.08,ok=false;
     for(let t=0;t<6&&!ok;t++){ok=!taken.some(k=>Math.abs(k.a-ang)<k.w+w&&Math.abs(k.y-y)<h+.008);if(!ok)y+=.045}
@@ -340,19 +399,77 @@ function tileAt(x,z){
 }
 function sampleSignal(x,z,d){const t=tileAt(x,z);t.n=Math.min(t.n+1,12);t.d=t.d==null?d:t.d+(d-t.d)/t.n;dirty=true}
 function sampleLag(x,z,l){const t=tileAt(x,z);t.got+=l.got;t.sent+=l.sent;if(l.ms!=null){t.lags.push(l.ms);if(t.lags.length>9)t.lags.shift()}dirty=true}
+const latencyOf=t=>t.lags.length?median(t.lags):null;
 function tileLook(t){
   if(metric==="signal")return t.d==null?null:{c:sigColor(t.d),s:String(Math.round(t.d))};
   if(!t.sent)return null;
   if(!t.lags.length)return {c:ramp(1),s:"lost"};
-  const ms=median(t.lags);return {c:t.got/t.sent<.8?ramp(1):lagColor(ms),s:ms<10?ms.toFixed(1):String(Math.round(ms))};
+  const ms=latencyOf(t);return {c:t.got/t.sent<.8?ramp(1):lagColor(ms),s:ms<10?ms.toFixed(1):String(Math.round(ms))};
+}
+/* best place to play: strong signal and low latency count equally */
+function bestSpot(){
+  let best=null,n=0;
+  for(const t of tiles.values()){
+    if(t.d==null)continue;n++;
+    const ms=latencyOf(t);if(t.sent&&(ms==null||t.got/t.sent<.8))continue;
+    const q=ms==null?quality(t.d)*.8:.5*quality(t.d)+.5*(1-clamp(Math.log(Math.max(ms,3)/3)/Math.log(20),0,1));
+    if(!best||q>best.q)best={t,q};
+  }
+  return n>=4&&best?best.t:null;
+}
+/* Saved maps are stored relative to where you stood and faced, so they can be lined up again later. */
+const newSid=()=>Math.random().toString(36).slice(2);
+let sid=newSid();
+function countdown(why,fn){count={why,fn,until:performance.now()+4000,shown:0}}
+function tickCount(pose){
+  if(!count)return;
+  const left=Math.ceil((count.until-performance.now())/1000);
+  if(left<=0){const f=count.fn;count=null;f(pose);dirty=true}
+  else if(left!==count.shown){count.shown=left;dirty=true}
+}
+function saveMap(pose){
+  const f={p:[pose.p[0],0,pose.p[2]],yaw:pose.yaw},t=[...tiles.values()].map(t=>{const q=toLocal(f,[t.i*CELL,0,t.j*CELL],1),ms=latencyOf(t);
+    return [+q[0].toFixed(2),+q[2].toFixed(2),t.d==null?null:+t.d.toFixed(1),ms==null?null:+ms.toFixed(1),t.sent?+(t.got/t.sent).toFixed(2):null]});
+  maps.unshift({when:Date.now(),sid,pose:f,t});const dropped=maps.length>5;maps.length=Math.min(maps.length,5);picked=0;
+  notice=!remember("maps",maps)?"This map couldn't be saved on the headset":dropped?"Map saved. The oldest one was removed to make room.":"Map saved";
+}
+function startCompare(m,pose){
+  const at=place({p:[pose.p[0],0,pose.p[2]],yaw:pose.yaw});
+  cmp={when:m.when,view:"change",pts:m.t.map(([x,z,d,ms,ok])=>{const w=xf(at,[x,0,z],1);return {x:w[0],z:w[2],d,ms,ok}})};page="";
+}
+function before(t){ // the old reading closest to this tile, if there is one
+  let b=null,far=CELL*.75;for(const p of cmp.pts){const l=Math.hypot(p.x-t.i*CELL,p.z-t.j*CELL);if(l<far){far=l;b=p}}return b;
+}
+function change(t){
+  const b=before(t);if(!b)return null;
+  if(metric==="signal"){if(b.d==null||t.d==null)return null;const v=t.d-b.d;return {v,r:Math.abs(v)<3?0:v>0?1:-1}}
+  const ms=latencyOf(t);
+  if(b.ok!=null&&t.sent&&(b.ms==null)!==(ms==null))return {v:null,r:ms==null?-1:1};
+  if(b.ms==null||ms==null)return null;const v=ms-b.ms;return {v,r:Math.abs(v)<Math.max(3,b.ms*.2)?0:v<0?1:-1};
+}
+const BETTER=hex("#1f9e78"),WORSE=hex("#d0454a"),SAME=hex("#5c7088");
+function shownTiles(){
+  if(cmp&&cmp.view==="before"){const m=new Map();
+    for(const p of cmp.pts){const i=Math.round(p.x/CELL),j=Math.round(p.z/CELL);m.set(i+","+j,{i,j,d:p.d,lags:p.ms==null?[]:[p.ms],sent:p.ok==null?0:100,got:(p.ok||0)*100})}
+    return [...m.values()].map(t=>[t,tileLook(t)])}
+  if(cmp&&cmp.view==="change")return [...tiles.values()].map(t=>{const c=change(t);
+    return [t,c&&{c:c.r>0?BETTER:c.r<0?WORSE:SAME,s:c.v==null?(c.r>0?"fixed":"lost"):(Math.round(c.v)>0?"+":"")+(Math.round(c.v)||0)}]});
+  return [...tiles.values()].map(t=>[t,tileLook(t)]);
 }
 function buildTiles(){
   const g=CELL/2-.02;
-  for(const t of tiles.values()){
-    const k=tileLook(t)||{c:hex("#33475c"),s:"?"},x=t.i*CELL,z=t.j*CELL,c=rgba(k.c,.96);
+  for(const [t,look] of shownTiles()){
+    const k=look||{c:hex("#33475c"),s:"?"},x=t.i*CELL,z=t.j*CELL,c=rgba(k.c,.96);
     tileMesh.quad([x-g,.012,z+g],[x+g,.012,z+g],[x+g,.012,z-g],[x-g,.012,z-g],c,c,c,c);
     const a=ring.yaw,rt=[Math.cos(a),0,-Math.sin(a)],up=[-Math.sin(a),0,-Math.cos(a)];
     tileText.add(label(k.s,"#ffffff","#0b111a"),[x,.02,z],rt,up,.16);
+  }
+  const best=!cmp&&bestSpot();
+  if(best){
+    const x=best.i*CELL,z=best.j*CELL,c=rgba(YOU,1),e=CELL/2,w=.035,a=desk.yaw,rt=[Math.cos(a),0,-Math.sin(a)];
+    for(const [x0,x1,z0,z1] of [[-e,e,-e,-e+w],[-e,e,e-w,e],[-e,-e+w,-e,e],[e-w,e,-e,e]])
+      tileMesh.quad([x+x0,.016,z+z1],[x+x1,.016,z+z1],[x+x1,.016,z+z0],[x+x0,.016,z+z0],c,c,c,c);
+    tileText.add(label("Best spot","#06231a","#5ef0c0"),[x,.32,z],rt,[0,1,0],.13);
   }
   tileMesh.up();tileText.up();
 }
@@ -360,38 +477,137 @@ function demoWalk(){for(let i=-4;i<=4;i++)for(let j=-6;j<=1;j++)if((i+j*3)%7&&!(
   const d=-44-Math.hypot(i+4,j+6)*4.4-(i>1?6:0);tiles.set(i+","+j,{i,j,n:1,d,lags:[2.6+Math.max(0,-d-52)**1.5*.2+((i*5+j*3)&3)],got:5,sent:5})}}
 
 /* ---------- control desk ---------- */
-const DW=1200,PH=830,DH=906,dw=1.05,dh=dw*DH/DW,dc=document.createElement("canvas"),dx=dc.getContext("2d");dc.width=DW;dc.height=DH;
+const DW=1200,PH=920,DH=996,dw=1.02,dh=dw*DH/DW,dc=document.createElement("canvas"),dx=dc.getContext("2d");dc.width=DW;dc.height=DH;
 /* how dark the camera view is behind the networks; the button offers the next step */
-const DIM=[.6,.0,.95];let dimStep=0;
+const DIM=[.6,.0,.95],MAPDIM=[0,.45];let dimStep=clamp(memory("dim",0)|0,0,2),mapDim=memory("mapDim",0)?1:0;
 let buttons=[],deskTex=null,hotBtn=null;
 function fit(t,w){if(dx.measureText(t).width<=w)return t;while(t.length>1&&dx.measureText(t+"…").width>w)t=t.slice(0,-1);return t+"…"}
 function text(t,x,y,size,color="#eaf1f7",weight=400,w=9999){dx.font=weight+" "+size+"px "+FONT;dx.fillStyle=color;dx.fillText(fit(t,w),x,y)}
-function wrap(t,x,y,size,w,color){dx.font="400 "+size+"px "+FONT;dx.fillStyle=color;let line="";for(const k of t.split(" ")){if(dx.measureText(line+k).width>w){dx.fillText(line,x,y);y+=size*1.35;line=""}line+=k+" "}dx.fillText(line,x,y)}
-function buildDesk(){
-  dx.clearRect(0,0,DW,DH);dx.textBaseline="alphabetic";
-  dx.fillStyle="#0e1826";dx.strokeStyle="#4a6480";dx.lineWidth=5;dx.beginPath();dx.roundRect(3,3,DW-6,PH-6,36);dx.fill();dx.stroke();
-  if(xr){const on=grab||hotBtn==="move";dx.fillStyle=on?"#5ef0c0":"#0e1826";dx.beginPath();dx.roundRect(HX,PH+12,DW-2*HX,60,30);dx.fill();dx.stroke();
-    dx.textAlign="center";text(grab?"Let go to place":"Hold to move",DW/2,PH+53,31,on?"#06231a":"#ffffff",600);dx.textAlign="left"}
-  const me=mine(),a=S.aps.find(z=>z.bssid===hover)||me,dim="#c3d2e0";
-  if(S.error&&!S.aps.length){text("Can't scan for Wi-Fi",48,90,44,"#eaf1f7",600);wrap(S.error,48,150,32,1100,dim)}
-  else if(!loaded||(!S.aps.length&&S.scanning))text("Scanning for networks. This takes up to 15 seconds.",48,90,34);
-  else if(mode==="map"){
-    text("Room map",48,84,44,"#ffffff",600);
+function wrap(t,x,y,size,w,color){dx.font="400 "+size+"px "+FONT;dx.fillStyle=color;let line="";for(const k of t.split(" ")){if(dx.measureText(line+k).width>w){dx.fillText(line,x,y);y+=size*1.35;line=""}line+=k+" "}dx.fillText(line,x,y);return y+size*1.35}
+function box(k,fill,ink,size){dx.fillStyle=fill;dx.beginPath();dx.roundRect(k.x,k.y,k.w,k.h,16);dx.fill();
+  dx.textAlign="center";text(k.t,k.x+k.w/2,k.y+k.h/2+size*.36,size,ink,600,k.w-16);dx.textAlign="left"}
+function button(id,t,x,y,w,h=90,size=35,on=false){const k={id,t,x,y,w,h},hot=hotBtn===id;buttons.push({...k,y:y+dx.getTransform().f});box(k,hot?"#5ef0c0":on?"#eaf1f7":"#2c435e",hot?"#06231a":on?"#0b111a":"#ffffff",size)}
+function buttonRow(L,y){if(!L.length)return;const n=Math.max(L.length,3),w=(DW-96-(n-1)*16)/n;L.forEach(([id,t],i)=>button(id,t,48+i*(w+16),y,w))}
+const dateOf=t=>new Date(t).toLocaleString(undefined,{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"});
+const signed=(v,u)=>(Math.round(v)>0?"+":"")+(Math.round(v)||0)+" "+u;
+const DIMTEXT="#c3d2e0";
+function drawReading(){ // the big live number, shared by the full and the small menu
     const d=link&&link.dbm,L=metric==="lag",lit=c=>css(mix(c,WHITE,.4));
     if(L){
       const bad=lag&&lag.error,ms=lag&&lag.ms,lost=lag&&lag.sent&&!lag.got;
       text(bad?"No latency reading":lost?"No reply":ms!=null?(ms<10?ms.toFixed(1):Math.round(ms))+" ms":"Measuring…",48,190,84,ms!=null?lit(lagColor(ms)):"#ffffff",600,680);
       text(bad?lag.error:lost?"The router didn't answer here":ms==null?"":ms<8?"Excellent here":ms<20?"Good here":ms<40?"Slow here: you may notice it when streaming":"Poor here: expect stutter",48,246,34,"#eaf1f7",400,690);
     }else{
-      text(d!=null?d+" dBm":"Not connected",48,190,84,d!=null?lit(sigColor(d)):dim,600);
+      text(d!=null?d+" dBm":"Not connected",48,190,84,d!=null?lit(sigColor(d)):DIMTEXT,600);
       if(d!=null)text(d>-55?"Excellent here":d>-65?"Good here":d>-73?"Weak here: expect slower speeds":"Poor here: expect drop-outs",48,246,34);
     }
-    wrap(L?"Latency is the time to your router and back. Stand still for two seconds on each spot. Signal is recorded too.":"Walk around slowly. Each floor tile shows the signal of your own network at that spot. Latency is recorded too.",48,336,32,620,dim);
-    text("Tiles mapped: "+tiles.size,48,486,32);
-    (L?[3,8,16,32,60]:[-40,-51,-62,-73,-84]).forEach((v,i)=>{dx.fillStyle=css(L?lagColor(v):sigColor(v));dx.fillRect(760+i*78,150,74,60);text(L&&i===4?"60+":String(v),776+i*78,250,28,dim)});
-    text(L?"Fast":"Strong",762,134,30);dx.textAlign="right";text(L?"Slow":"Weak",1148,134,30);dx.textAlign="left";
-    text(L?"milliseconds":"dBm",762,290,28,dim);
-  }else if(guide){
+}
+function drawMap(dim){
+  const L=metric==="lag",unit=L?"ms":"dB";
+  if(count){
+    text(count.why==="save"?"Saving this map":"Lining up the old map",48,84,44,"#ffffff",600);
+    text(String(count.shown||3),48,230,120,"#5ef0c0",600);
+    wrap(count.why==="save"?"Look straight ahead and stand still. Remember this spot and where you're facing: you'll stand here again to compare."
+      :"Stand where you stood when you saved it, facing the same way. Look straight ahead.",220,180,36,920,"#eaf1f7");
+    return buttonRow([["cancel","Cancel"]],540);
+  }
+  if(page==="saves"){
+    text("Saved maps",48,84,44,"#ffffff",600);text("Pick one to compare with the map you have now",48,132,30,dim);
+    maps.forEach((m,i)=>button("pick:"+i,dateOf(m.when)+"   ·   "+m.t.length+" spots",48,162+i*66,1104,58,30,i===picked));
+    return buttonRow([["compare","Compare"],["delete","Delete"],["page:","Back"]],540);
+  }
+  if(cmp){
+    text("Compared with "+dateOf(cmp.when),48,84,40,"#ffffff",600);
+    const c=[...tiles.values()].map(change).filter(Boolean),n=k=>c.filter(x=>x.r===k).length,v=c.filter(x=>x.v!=null).map(x=>x.v);
+    if(!c.length)wrap("Walk around to map the room again. Each spot you covered before will show how much it changed.",48,150,34,1080,dim);
+    else{
+      const avg=v.length?v.reduce((a,b)=>a+b,0)/v.length:0;
+      [["Better",n(1),BETTER],["Same",n(0),SAME],["Worse",n(-1),WORSE]].forEach(([t,k,col],i)=>{const x=48+i*250;dx.fillStyle=css(col);dx.beginPath();dx.roundRect(x,140,230,150,16);dx.fill();text(String(k),x+24,222,72,"#ffffff",600);text(t,x+24,268,32,"#ffffff",600)});
+      text("On average",830,176,30,dim);text(signed(avg,unit),830,236,54,"#ffffff",600);text(L?"lower is better":"higher is better",830,280,28,dim);
+      wrap(cmp.view==="change"?"Green spots improved and red ones got worse. Small changes are normal, so they count as the same.":cmp.view==="before"?"Showing the old map.":"Showing the map you have now.",48,350,32,1080,dim);
+    }
+    return buttonRow([["cmpview",{change:"See before",before:"See now",after:"See change"}[cmp.view]],["metric",L?"Show signal":"Show latency"],["save","Save map"],["stopcmp","Done"]],540);
+  }
+  text("Room map",48,84,44,"#ffffff",600);drawReading();
+  wrap(L?"Time to your router and back. Stand still for two seconds on each spot. Signal is recorded too.":"Walk around slowly to colour in the floor. Latency is recorded too.",48,336,32,620,dim);
+  const b=bestSpot(),ms=b&&latencyOf(b);
+  text("Spots mapped: "+tiles.size,48,440,32,dim);
+  if(b)text("Best spot so far: "+Math.round(b.d)+" dBm"+(ms!=null?", "+(ms<10?ms.toFixed(1):Math.round(ms))+" ms":""),48,484,34,"#5ef0c0",600);
+  (L?[3,8,16,32,60]:[-40,-51,-62,-73,-84]).forEach((v,i)=>{dx.fillStyle=css(L?lagColor(v):sigColor(v));dx.fillRect(760+i*78,150,74,60);text(L&&i===4?"60+":String(v),776+i*78,250,28,dim)});
+  text(L?"Fast":"Strong",762,134,30);dx.textAlign="right";text(L?"Slow":"Weak",1148,134,30);dx.textAlign="left";
+  text(L?"milliseconds":"dBm",762,290,28,dim);
+  const row=[["metric",L?"Show signal":"Show latency"],["save","Save map"]];if(maps.length)row.push(["page:saves","Compare"]);row.push(["clear","Clear map"]);
+  buttonRow(row,540);
+}
+function drawRecorder(dim){
+  const q=rec,min=t=>t<60?t+" s":Math.round(t/60)+" min",row=[["page:","PC channel"],q&&q.on?["recstop","Stop"]:["recstart",q&&q.when?"Record again":"Start recording"]];
+  text("Stutter recorder",48,84,44,"#ffffff",600);
+  if(q&&q.when&&(q.on||q.buckets.length)){
+    text((q.on?"Recording: ":"Last recording: ")+min(q.secs)+(q.typical?", usually "+q.typical+" Mbit/s":"")+(q.typical&&q.source==="home"?" over home Wi-Fi":""),48,132,30,q.on?"#5ef0c0":dim,600,1100);
+    const top=Math.max(20,...q.buckets.map(b=>b[1]))*1.1,w=1104/Math.max(q.buckets.length,60);
+    dx.fillStyle="#16263a";dx.fillRect(48,160,1104,170);
+    q.buckets.forEach((b,i)=>{const x=48+i*w,h=160*b[b[3]?0:1]/top;dx.fillStyle=b[3]?"#ec4b4f":"#4d8fc4";dx.fillRect(x,330-h,Math.max(1.5,w-.8),h);if(b[2]){dx.fillStyle="#f2b233";dx.fillRect(x,334,w+.5,12)}});
+    [["#4d8fc4","Stream speed"],["#ec4b4f","Slowed down"],["#f2b233","Headset scanning"]].forEach(([c,t],i)=>{dx.fillStyle=c;dx.fillRect(48+i*290,366,24,24);text(t,82+i*290,388,28,dim)});
+    const n=k=>q.dips.filter(d=>d.cause===k).length,times=(k,t)=>(k===1?"Once ":k+" times ")+t,L=[];
+    if(!q.typical)L.push(q.on?"No PC stream seen yet. Start one and leave this app open.":"No PC stream was running, so there's nothing to judge.");
+    else if(!q.dips.length)L.push(q.on?"No slowdowns so far.":"No slowdowns seen. If it stuttered, look at the PC or the game.");
+    else{
+      if(n("scan"))L.push(times(n("scan"),"while the headset was scanning for Wi-Fi."));
+      if(n("weak"))L.push(times(n("weak"),"when the signal dropped: check for something in the way."));
+      if(n("other"))L.push(times(n("other"),"with normal signal: interference, the PC or the game."));
+      if(!q.events)L.push("The headset's own scans couldn't be tracked this time.");
+    }
+    L.slice(0,3).forEach((t,i)=>text(t,48,436+i*42,31,"#eaf1f7",400,1100));
+  }else wrap("Finds out why PC streaming stutters. Press Start recording, then play from your PC as usual and leave this app open in the background. When you come back, you'll see each slowdown and what your Wi-Fi was doing.",48,150,34,1090,dim);
+  buttonRow(row,540);
+}
+function drawMore(dim){
+  const u=S.update||{},row=(i,t,sub,id,b)=>{const y=70+i*152;text(t,48,y,38,"#ffffff",600);wrap(sub,48,y+44,30,700,dim);button(id,b,820,y-26,332,88)};
+  row(0,"Network names","Swap real names for numbers, so screenshots and clips are safe to share.","names",hideNames?"Show names":"Hide names");
+  row(1,"Update check",u.new?"Version "+u.new+" is out. Close the app and run the install line again.":u.on?(u.failed?"Couldn't reach GitHub.":u.checked?"You have the newest version.":"Checking…")+" Looks on GitHub each time the app opens.":"Off. If on, the app looks for a new version on GitHub when it opens.","updates",u.on?"Turn off":"Turn on");
+  row(2,"Quick guide","A one-minute tour of what everything means.","tour","Show guide");
+}
+const TOUR=[["Each shape is a Wi-Fi network","Wider shapes use more channels. Taller ones are stronger. Yours is green. Point at any shape for details."],
+  ["Colour shows how crowded it is","The strip under the shapes goes from blue, which is quiet, to red, which is crowded. The numbers are Wi-Fi channels."],
+  ["Map your room by walking","Open Room map and walk around. The floor shows how good your own Wi-Fi is at each spot, and marks the best one."],
+  ["Put the menu where you like","Hold the trigger on the bar underneath, or hold grip while pointing at the menu. The Room button changes how much of your real room you see."],
+  ["Check for new versions?","If you say yes, the app looks at a version number on GitHub when it opens. Nothing about you or your Wi-Fi is sent. You can change this under More."]];
+function drawTour(){
+  const [t,sub]=TOUR[tour],last=tour===TOUR.length-1;
+  text((tour+1)+" of "+TOUR.length,48,84,30,DIMTEXT);text(t,48,148,50,"#ffffff",600,1100);wrap(sub,48,218,38,1090,"#eaf1f7");
+  const hump=(x,w,h,c)=>{dx.beginPath();dx.moveTo(x,690);dx.bezierCurveTo(x+w*.15,690,x+w*.1,690-h,x+w*.25,690-h);dx.lineTo(x+w*.75,690-h);dx.bezierCurveTo(x+w*.9,690-h,x+w*.85,690,x+w,690);dx.fillStyle=css(mix(PANEL,c,.5));dx.fill();dx.strokeStyle=css(c);dx.lineWidth=8;dx.stroke()};
+  if(tour===0){hump(200,460,250,YOU);hump(520,260,150,NETS[0]);hump(840,160,190,NETS[1])}
+  if(tour===1){for(let i=0;i<60;i++){dx.fillStyle=css(ramp(i/59));dx.fillRect(150+i*15,480,15.5,80)}text("Quiet",150,620,38);dx.textAlign="right";text("Crowded",1050,620,38);dx.textAlign="left"}
+  if(tour===2)[-44,-49,-55,-61,-68,-47,-52,-58,-66,-74].forEach((d,i)=>{const x=270+i%5*136,y=430+(i/5|0)*136;dx.fillStyle=css(sigColor(d));dx.fillRect(x,y,128,128);if(!i){dx.strokeStyle="#5ef0c0";dx.lineWidth=10;dx.strokeRect(x+5,y+5,118,118)}text(String(d),x+32,y+78,40,"#ffffff",600)});
+  if(tour===3){dx.strokeStyle="#4a6480";dx.lineWidth=6;dx.beginPath();dx.roundRect(400,420,400,210,24);dx.stroke();dx.fillStyle="#5ef0c0";dx.beginPath();dx.roundRect(490,650,220,46,23);dx.fill()}
+  buttonRow(last?[["upno","No thanks"],["upyes","Yes, check"]]:[["tourskip","Skip"],["tournext","Next"]],760);
+}
+function drawSmall(){ // wrist-sized: one reading, two buttons
+  dx.fillStyle="#0e1826";dx.strokeStyle="#4a6480";dx.lineWidth=6;dx.beginPath();dx.roundRect(3,3,SW-6,SH-6,36);dx.fill();dx.stroke();
+  const me=mine();
+  if(mode==="map"){dx.save();dx.beginPath();dx.rect(0,0,SW-20,SH);dx.clip();dx.translate(-10,-86);drawReading();dx.restore();
+    text(count?"Look ahead: "+(count.shown||3):"Spots mapped: "+tiles.size,38,236,32,count?"#5ef0c0":DIMTEXT)}
+  else{text(me?nameOf(me):"Not connected",38,80,44,"#5ef0c0",600,560);
+    const v=me&&advise(bandOf(me.freq));if(me){text((link?link.dbm:me.dbm)+" dBm",38,164,64,"#ffffff",600);text("Channel "+me.channel+": "+verdict(v.l).toLowerCase(),38,228,34,DIMTEXT)}}
+  button("small","Bigger",30,274,280,116,40);
+  if(mode==="map")button("metric",metric==="lag"?"Signal":"Latency",330,274,280,116,40);else button("tab:map","Room map",330,274,280,116,40);
+}
+function buildDesk(){
+  dx.setTransform(1,0,0,1,0,0);dx.clearRect(0,0,DW,DH);dx.textBaseline="alphabetic";dx.textAlign="left";buttons=[];
+  if(isSmall()){drawSmall();deskTex=texture(dc,deskTex);return}
+  dx.fillStyle="#0e1826";dx.strokeStyle="#4a6480";dx.lineWidth=5;dx.beginPath();dx.roundRect(3,3,DW-6,PH-6,36);dx.fill();dx.stroke();
+  if(xr){const on=grab||hotBtn==="move";dx.fillStyle=on?"#5ef0c0":"#0e1826";dx.beginPath();dx.roundRect(HX,PH+12,DW-2*HX,60,30);dx.fill();dx.stroke();
+    dx.textAlign="center";text(grab?"Let go to place":"Hold to move",DW/2,PH+53,31,on?"#06231a":"#ffffff",600);dx.textAlign="left"}
+  if(tour>=0){drawTour();deskTex=texture(dc,deskTex);return}
+  const me=mine(),a=S.aps.find(z=>z.bssid===hover)||me,dim=DIMTEXT,u=S.update||{},noData=S.error&&!S.aps.length;
+  [["net","Networks"],["map","Room map"],["pc","PC link"],["more",u.new?"More •":"More"]].forEach(([k,t],i)=>button("tab:"+k,t,24+i*291,24,279,78,35,tab===k));
+  dx.save();dx.translate(0,96);
+  if(tab==="more")drawMore(dim);
+  else if(tab==="pc"&&page==="rec")drawRecorder(dim);
+  else if(noData){text("Can't scan for Wi-Fi",48,90,44,"#eaf1f7",600);wrap(S.error,48,150,32,1100,dim);if(!demo)buttonRow([["scan","Try again"],["demo","Show an example"]],540)}
+  else if(!loaded||(!S.aps.length&&S.scanning))text("Scanning for networks. This takes up to 15 seconds.",48,90,34);
+  else if(tab==="map")drawMap(dim);
+  else if(tab==="pc"){
     const o=pcOptions();
     text("PC adapter channel",48,84,44,"#ffffff",600);
     if(!o)wrap(!S.pc||!S.pc.freq?"The PC link is off. Start streaming from your PC, then press Scan now to compare channels."
@@ -404,9 +620,16 @@ function buildDesk(){
       if(o.move)["1. Steam Settings > Remote Play","2. Wireless Streaming Adapter","3. Advanced: set Channel to "+o.best.ch,"4. Restart the Steam Frame","5. Come back here to check it"].forEach((t,i)=>text(t,610,204+i*52,31,"#eaf1f7",400,550));
       else wrap("You don't need to change anything. If streaming still stutters, check that the adapter has a clear view of the headset.",610,204,32,530,dim);
     }
+    const row=[["page:rec","Stutter recorder"]];if(!demo)row.push(["scan",S.scanning?"Scanning…":"Scan now"]);buttonRow(row,540);
+  }else if(page==="fix"){
+    const f=fixes();text(f.length?"What to fix"+(f.length>1?", most important first":""):"Nothing needs fixing",48,84,44,f.length?"#ffffff":"#5ef0c0",600);
+    if(!f.length)wrap("Your signal is good and your channels are about as quiet as they get here. If something still feels slow, try the stutter recorder under PC link.",48,150,34,1090,dim);
+    f.slice(0,3).forEach((x,i)=>{const y=150+i*118;dx.fillStyle=i?"#2c435e":"#5ef0c0";dx.beginPath();dx.arc(74,y+14,26,0,7);dx.fill();dx.textAlign="center";text(String(i+1),74,y+26,32,i?"#ffffff":"#06231a",600);dx.textAlign="left";
+      text(x.t,122,y+4,35,"#ffffff",600,1030);text(x.how,122,y+48,31,dim,400,1030)});
+    buttonRow([["page:","Back"]].concat(demo?[]:[["scan",S.scanning?"Scanning…":"Scan again"]]),540);
   }else{
     if(a){
-      text(a.ssid||"Hidden network",48,82,44,a===me?"#5ef0c0":"#ffffff",600,500);
+      text(nameOf(a),48,82,44,a===me?"#5ef0c0":"#ffffff",600,500);
       text(a===me?"Your network":"Pointed at",48,124,28,dim);
       const air=airtime(a),rows=[["Channel",a.channel+"  ("+bandOf(a.freq).name+")"],["Width",(a.widthAssumed?"probably ":"")+a.width+" MHz"],["Signal",(a.dbmEstimated?"about ":"")+(a===me&&link?link.dbm:a.dbm)+" dBm"],
         ["Airtime in use",air?pct(air.v):"not reported"],["Devices",a.stations!=null?String(a.stations):"not reported"]];
@@ -420,32 +643,28 @@ function buildDesk(){
     const say=l=>verdict(l)+" ("+pct(l)+")";
     [BANDS[1],BANDS[0],BANDS[2]].forEach((b,i)=>{const v=advise(b);row(i,b.name,v.n?v.l:null,v.n?say(v.l):"Empty",v.text)});
     row(3,"PC link",pc.off?null:pc.l,pc.off?"":say(pc.l),pc.text);
+    buttonRow([["page:fix","What should I fix?"]].concat(demo?[]:[["scan",S.scanning?"Scanning…":"Scan now"],["pause",S.paused?"Resume scans":"Pause scans"]]),540);
   }
-  // buttons
-  const L=[["mode",mode==="map"?"Networks":"Room map"]];
-  if(mode==="map")L.push(["metric",metric==="lag"?"Show signal":"Show latency"],["clear","Clear map"]);else if(!demo)L.push(["scan",S.scanning?"Scanning…":"Scan now"]);
-  if(mode!=="map"&&S.pc)L.push(["guide",guide?"Back":"PC channel"]);
-  if(!demo&&mode!=="map")L.push(["pause",S.paused?"Resume scans":"Pause scans"]);
-  if(xr&&see&&mode!=="map")L.push(["room",["Room: dimmed","Room: clear","Room: hidden"][dimStep]]);
-  if(xr)L.push(["centre","Recentre"],["exit","Exit VR"]);
-  if(S.error&&!S.aps.length&&!demo)L.push(["demo","Show an example"]);
-  const per=L.length>3?Math.ceil(L.length/2):3,w=(DW-96-(per-1)*16)/per;
-  buttons=L.map(([id,t],i)=>({id,x:48+i%per*(w+16),y:524+Math.floor(i/per)*110,w,h:96,t}));
-  for(const k of buttons){dx.fillStyle=hotBtn===k.id?"#5ef0c0":"#2c435e";dx.beginPath();dx.roundRect(k.x,k.y,k.w,k.h,16);dx.fill();
-    dx.textAlign="center";text(k.t,k.x+k.w/2,k.y+60,36,hotBtn===k.id?"#06231a":"#ffffff",600,k.w-16);dx.textAlign="left"}
-  const st=notice||(demo?"Example data, not your Wi-Fi":S.error&&S.aps.length?S.error:mode==="map"?"Wi-Fi scans wait while the room map is open":S.paused?"Scans paused. Signal strength stays live.":S.age==null?"":"Scans every 30 seconds");
-  text(st,48,784,30,demo||S.error?"#f2b233":dim,400,840);
-  if(S.version){dx.textAlign="right";text("Version "+S.version,DW-48,784,30,dim);dx.textAlign="left"}
+  dx.restore();
+  buttonRow(xr?[["room",!see?"See my room":mode==="map"?["Room clear","Room dimmed"][mapDim]:["Room dimmed","Room clear","Room hidden"][dimStep]],["small","Smaller menu"],["centre","Recentre"],["exit","Exit VR"]].filter(k=>k[0]!=="room"||see||arOK)
+    :[["names",hideNames?"Show names":"Hide names"],["tour","Show guide"]],742);
+  const st=notice||(demo?"Example data, not your Wi-Fi":S.error&&S.aps.length?S.error:u.new?"Version "+u.new+" is available. See More.":S.recording?"Recording streaming quality. Wi-Fi scans wait.":mode==="map"?"Wi-Fi scans wait while the room map is open":S.paused?"Scans paused. Signal strength stays live.":S.age==null?"":"Scans every 30 seconds");
+  text(st,48,874,30,!notice&&(demo||S.error||u.new)?"#f2b233":dim,400,840);
+  if(S.version){dx.textAlign="right";text("Version "+S.version,DW-48,874,30,dim);dx.textAlign="left"}
   deskTex=texture(dc,deskTex);
 }
 /* Where the desk sits, measured from your eyes: right, up, back. It always turns to face you. */
-const HX=330,DESK0=[0,-.73,-.98];
-let panel=[...DESK0],look=null,grab=null;
+const HX=330,DESK0=[0,-.76,-1];
+const SW=640,SH=420,sw=.26,NOWHERE={p:[0,0,0],yaw:0};
+let panel=[...DESK0],look=null,grab=null,wrist=null;
+const isSmall=()=>small&&!!xr&&tour<0;
+const deskFrame=()=>isSmall()&&wrist?NOWHERE:desk; // the wrist panel is placed in room coordinates
+const deskSize=()=>isSmall()?{w:sw,h:sw*SH/SW,pw:SW,ph:SH}:{w:dw,h:dh,pw:DW,ph:DH};
+function facing(c,at){const n=norm(sub(at,c)),flat=Math.hypot(n[0],n[2]),r=flat>.08?[n[2]/flat,0,-n[0]/flat]:[1,0,0];return {c,r,u:cross(n,r)}}
 try{const v=JSON.parse(localStorage.getItem("desk"));if(Array.isArray(v)&&v.length===3&&v.every(Number.isFinite)&&Math.hypot(...v)<3)panel=v}catch(e){}
 function deskPlane(){
-  const o=xr?panel:DESK0,c=[o[0],ring.eye+o[1],o[2]],n=norm(sub(xr&&look||[0,ring.eye,0],c)),flat=Math.hypot(n[0],n[2]);
-  const r=flat>.08?[n[2]/flat,0,-n[0]/flat]:[1,0,0];
-  return {c,r,u:cross(n,r)};
+  if(isSmall()&&wrist)return wrist;
+  const o=xr?panel:DESK0;return facing([o[0],ring.eye+o[1],o[2]],xr&&look||[0,ring.eye,0]);
 }
 /* The desk hangs off the controller at the spot where it was grabbed. */
 function startGrab(src,m){
@@ -462,7 +681,7 @@ function moveGrab(m,head,yaw){
   const q=toLocal(desk,add(head,v),1);panel=[q[0],q[1]-ring.eye,q[2]];look=toLocal(desk,head,1);buildDeskMesh();
 }
 function endGrab(){if(!grab)return;grab=null;dirty=true;try{localStorage.setItem("desk",JSON.stringify(panel.map(v=>+v.toFixed(3))))}catch(e){}}
-function buildDeskMesh(){const d=deskPlane(),P=(s,t)=>add(add(d.c,d.r,s*dw/2),d.u,t*dh/2);deskMesh.quad(P(-1,-1),P(1,-1),P(1,1),P(-1,1),[0,1,0,0],[1,1,0,0],[1,0,0,0],[0,0,0,0]).up()}
+function buildDeskMesh(){const d=deskPlane(),z=deskSize(),P=(s,t)=>add(add(d.c,d.r,s*z.w/2),d.u,t*z.h/2),U=z.pw/DW,V=z.ph/DH;deskMesh.quad(P(-1,-1),P(1,-1),P(1,1),P(-1,1),[0,V,0,0],[U,V,0,0],[U,0,0,0],[0,0,0,0]).up()}
 
 let xr=null;
 function rebuild(){if(hover&&!S.aps.some(a=>a.bssid===hover))hover=null;dirty=true}
@@ -470,10 +689,10 @@ function refresh(){buildRing();buildTiles();buildDesk();buildDeskMesh();dirty=fa
 
 /* ---------- pointing ---------- */
 function pick(o,d){
-  const lo=toLocal(desk,o,1),ld=toLocal(desk,d,0),k=deskPlane(),n=cross(k.r,k.u),den=dot(ld,n);
-  if(den<-1e-4){const t=dot(sub(k.c,lo),n)/den;if(t>0){const q=sub(add(lo,ld,t),k.c),x=(dot(q,k.r)/dw+.5)*DW,y=(.5-dot(q,k.u)/dh)*DH;
-    if(xr&&y>PH&&y<=DH&&x>=HX&&x<=DW-HX)return {t,btn:"move",desk:true};
-    if(x>=0&&x<=DW&&y>=0&&y<=PH){const b=buttons.find(b=>x>=b.x&&x<=b.x+b.w&&y>=b.y&&y<=b.y+b.h);return {t,btn:b?b.id:null,desk:true}}}}
+  const f=deskFrame(),z=deskSize(),lo=toLocal(f,o,1),ld=toLocal(f,d,0),k=deskPlane(),n=cross(k.r,k.u),den=dot(ld,n);
+  if(den<-1e-4){const t=dot(sub(k.c,lo),n)/den;if(t>0){const q=sub(add(lo,ld,t),k.c),x=(dot(q,k.r)/z.w+.5)*z.pw,y=(.5-dot(q,k.u)/z.h)*z.ph,edge=isSmall()?SH:PH;
+    if(xr&&!isSmall()&&y>PH&&y<=DH&&x>=HX&&x<=DW-HX)return {t,btn:"move",desk:true};
+    if(x>=0&&x<=z.pw&&y>=0&&y<=edge){const b=buttons.find(b=>x>=b.x&&x<=b.x+b.w&&y>=b.y&&y<=b.y+b.h);return {t,btn:b?b.id:null,desk:true}}}}
   if(mode==="map")return {t:3};
   const p=toLocal(ring,o,1),v=toLocal(ring,d,0),A=v[0]*v[0]+v[2]*v[2],B=p[0]*v[0]+p[2]*v[2],C=p[0]*p[0]+p[2]*p[2]-R*R,D=B*B-A*C;
   if(A<1e-6||D<0)return {t:3};
@@ -491,7 +710,7 @@ function setHover(hits){
 /* ---------- drawing ---------- */
 function drawScene(vp,see){
   gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.disable(gl.CULL_FACE);gl.disable(gl.DEPTH_TEST);
-  const rm=mul(vp,place(ring)),dm=mul(vp,place(desk));
+  const rm=mul(vp,place(ring)),dm=mul(vp,place(deskFrame()));
   gl.useProgram(PC);
   if(!see){gl.uniformMatrix4fv(uC,false,rm);floorMesh.draw()}
   if(mode==="map"){gl.uniformMatrix4fv(uC,false,vp);tileMesh.draw();gl.useProgram(PT);gl.uniformMatrix4fv(uT,false,vp);tileText.draw()}
@@ -516,6 +735,7 @@ function flatFrame(){
   if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h}
   if(mouse&&!drag){const p=pick(flatEye,flatRay(mouse));setHover([p]);cv.classList.toggle("hit",!!(p.btn||p.ap))}
   if(wantCentre){yaw=0;pitch=-.2;wantCentre=false}
+  tickCount({p:[0,0,0],yaw:0});
   if(mode==="map"&&demo&&!tiles.size)demoWalk(),dirty=true;
   if(dirty)refresh();
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,w,h);gl.clearColor(.043,.067,.102,1);gl.clear(gl.COLOR_BUFFER_BIT);
@@ -530,7 +750,7 @@ addEventListener("keydown",e=>{const k={ArrowLeft:[-.1,0],ArrowRight:[.1,0],Arro
 
 /* ---------- headset ---------- */
 const msg=document.getElementById("msg"),bV=document.getElementById("vr"),bA=document.getElementById("ar");
-let space=null,see=false,lastSample=0,lagFrom=null;
+let space=null,see=false,arOK=false,toAR=false,lastSample=0,lagFrom=null;
 async function enter(kind){
   try{
     const s=await navigator.xr.requestSession(kind,{optionalFeatures:["local-floor","hand-tracking"]});
@@ -541,19 +761,20 @@ async function enter(kind){
     let floor=true;
     try{space=await s.requestReferenceSpace("local-floor")}
     catch(e){floor=false;space=(await s.requestReferenceSpace("local")).getOffsetReferenceSpace(new XRRigidTransform({x:0,y:-1.6,z:0}))}
-    space.addEventListener("reset",()=>{wantCentre=true;if(tiles.size){tiles.clear();notice="The headset reset its position, so the room map was cleared"}dirty=true});
-    xr=s;see=kind==="immersive-ar"&&s.environmentBlendMode!=="opaque";wantCentre=true;tiles.clear();hover=hotBtn=null;notice=floor?"":"Floor height is a guess on this device";
-    s.addEventListener("end",()=>{endGrab();look=null;xr=null;ring={p:[0,0,0],yaw:0,eye:1.6};desk={p:[0,0,0],yaw:0};wantCentre=false;notice="";tiles.clear();rayMesh.up();hover=hotBtn=null;dirty=true;requestAnimationFrame(flatFrame)});
+    space.addEventListener("reset",()=>{wantCentre=true;sid=newSid();cmp=count=null;if(tiles.size){tiles.clear();notice="The headset reset its position, so the room map was cleared"}dirty=true});
+    xr=s;see=kind==="immersive-ar";wantCentre=true;tiles.clear();cmp=count=wrist=null;sid=newSid();hover=hotBtn=null;notice=floor?"":"Floor height is a guess on this device";if(!memory("toured",false))tour=0;
+    s.addEventListener("end",()=>{endGrab();look=null;xr=null;ring={p:[0,0,0],yaw:0,eye:1.6};desk={p:[0,0,0],yaw:0};wantCentre=false;notice="";tiles.clear();cmp=count=wrist=null;tour=-1;rayMesh.up();hover=hotBtn=null;dirty=true;requestAnimationFrame(flatFrame);
+      if(toAR){toAR=false;enter("immersive-ar")}});
     const start=e=>{
       const p=e.frame.getPose(e.inputSource.targetRaySpace,space);if(!p)return;
       const m=p.transform.matrix,h=pick(xf(m,[0,0,0],1),norm(xf(m,[0,0,-1],0)));
-      if(e.type==="squeezestart"?h.desk:h.btn==="move"){startGrab(e.inputSource,m);grab.by=e.type}
+      if(e.type==="squeezestart"?h.desk&&!(isSmall()&&wrist):h.btn==="move"){startGrab(e.inputSource,m);grab.by=e.type}
     },stop=e=>{if(grab&&grab.src===e.inputSource&&grab.by===(e.type==="squeezeend"?"squeezestart":"selectstart"))endGrab()};
     for(const t of ["selectstart","squeezestart"])s.addEventListener(t,start);
     for(const t of ["selectend","squeezeend"])s.addEventListener(t,stop);
     s.addEventListener("select",e=>{if(grab)return;const p=e.frame.getPose(e.inputSource.targetRaySpace,space);if(!p)return;const m=p.transform.matrix,h=pick(xf(m,[0,0,0],1),norm(xf(m,[0,0,-1],0)));if(h.btn)act(h.btn)});
     s.requestAnimationFrame(xrFrame);
-  }catch(e){msg.textContent="VR didn't start: "+(e.message||e)+". Close other VR apps and try again.";if(xr)xr.end();}
+  }catch(e){msg.textContent=kind==="immersive-ar"?"The room view didn't start. Press Enter VR and see my room to try again.":"VR didn't start: "+(e.message||e)+". Close other VR apps and try again.";if(xr)xr.end();}
 }
 function yawOf(m){const f=xf(m,[0,0,-1],0),u=xf(m,[0,1,0],0),v=Math.hypot(f[0],f[2])>.3?f:f[1]<0?u:[-u[0],0,-u[2]];return Math.atan2(-v[0],-v[2])}
 function xrFrame(t,fr){
@@ -561,11 +782,17 @@ function xrFrame(t,fr){
   xr.requestAnimationFrame(xrFrame);
   const layer=xr.renderState.baseLayer,pose=fr.getViewerPose(space);
   gl.bindFramebuffer(gl.FRAMEBUFFER,layer.framebuffer);
-  if(see)gl.clearColor(0,0,0,mode==="map"?0:DIM[dimStep]);else gl.clearColor(.043,.067,.102,1);
+  if(see)gl.clearColor(0,0,0,mode==="map"?MAPDIM[mapDim]:DIM[dimStep]);else gl.clearColor(.043,.067,.102,1);
   gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
   if(!pose)return;
   const m=pose.transform.matrix,head=[m[12],m[13],m[14]],hy=yawOf(m);
   if(wantCentre){ring={p:[head[0],0,head[2]],yaw:hy,eye:clamp(head[1],.8,2.1)};desk={p:[...ring.p],yaw:hy};wantCentre=false;dirty=true}
+  tickCount({p:head,yaw:hy});
+  if(isSmall()){ // the small menu rides above the left hand, turned towards you
+    const s=[...xr.inputSources].find(s=>s.handedness==="left"),p=s&&fr.getPose(s.gripSpace||s.targetRaySpace,space),was=wrist;
+    wrist=p?facing([p.transform.matrix[12],p.transform.matrix[13]+.16,p.transform.matrix[14]],head):null;
+    if(wrist||was)buildDeskMesh();
+  }else wrist=null;
   if(mode==="map"){
     // the desk trails behind you while you walk
     const dy=Math.atan2(Math.sin(hy-desk.yaw),Math.cos(hy-desk.yaw)),far=Math.hypot(head[0]-desk.p[0],head[2]-desk.p[2]);
@@ -595,13 +822,13 @@ bV.onclick=()=>enter("immersive-vr");bA.onclick=()=>enter("immersive-ar");
 async function detect(){
   const has=k=>navigator.xr?navigator.xr.isSessionSupported(k).catch(()=>false):false;
   const v=await has("immersive-vr"),a=await has("immersive-ar");
-  bV.hidden=!v;bA.hidden=!a;
+  arOK=a;bV.hidden=!v;bA.hidden=!a;
   if(v||a)msg.textContent="Or look around here first: drag to turn, point at a hump for details.";
   else if(location.protocol==="file:")msg.textContent="Preview with example data. Drag to look around and point at a hump for details.";
   else msg.textContent="VR isn't available in this browser. It needs SteamOS 0.5 or newer and Chromium 157 or newer. You can still look around here.";
 }
 if(navigator.xr)navigator.xr.addEventListener("devicechange",detect);
-buildFloor();detect();pollState();pollLink();pollLag();requestAnimationFrame(flatFrame);
+buildFloor();detect();pollState();pollLink();pollLag();pollRec();requestAnimationFrame(flatFrame);
 </script>
 </body>
 </html>

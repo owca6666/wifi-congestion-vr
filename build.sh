@@ -2,6 +2,7 @@
 # Packs src/ into one installer file.
 set -e; cd "$(dirname "$0")"; 
 O=install-wifi-congestion-vr.sh
+sed -n 's/^VERSION = "\(.*\)"/\1/p' src/server.py > VERSION  # read by the update check
 cat > $O <<'H'
 #!/bin/bash
 # Wi-Fi Congestion VR installer for Steam Frame (SteamOS 0.5 or newer).

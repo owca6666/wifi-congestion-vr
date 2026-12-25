@@ -2,7 +2,7 @@
 
 Run from the repo root: PATH=$PWD/test/bin:$PATH python3 test/test_page.py
 """
-import os,subprocess,sys,time
+import base64,os,subprocess,sys,time
 from playwright.sync_api import sync_playwright
 srv=subprocess.Popen([sys.executable,"src/server.py","--no-browser"]);time.sleep(1)
 MOCK="""
@@ -33,48 +33,77 @@ try:
     c=b.new_page(viewport={"width":w,"height":h});c.on("pageerror",lambda e:print("ERR",e));c.on("console",lambda m:print("CON",m.text) if m.type in("error","warning") else 0)
     if mock:c.add_init_script(MOCK)
     return c
+  def ck(name,ok,info=""):print("ok  " if ok else "FAIL",name,info)
+  seen="localStorage.setItem('toured','true')"
   a=pg(1400,850);a.goto("file://"+os.path.abspath("src/index.html"));a.wait_for_timeout(1500);a.screenshot(path="test/demo.png")
-  a.evaluate("yaw=-1.75;pitch=-.02");a.wait_for_timeout(600);a.screenshot(path="test/demo24.png")
-  a.evaluate("yaw=0;pitch=-.45;act('mode')");a.wait_for_timeout(600);a.screenshot(path="test/map.png")
+  def overlap(q):return q.evaluate("buttons.some((a,i)=>buttons.some((b,j)=>j>i&&a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h))")
+  def desk(q,n):
+    q.wait_for_timeout(400)
+    if overlap(q):print("FAIL overlapping buttons",n)
+    open("test/"+n+".png","wb").write(base64.b64decode(q.evaluate("dc.toDataURL().split(',')[1]")))
+  desk(a,"d_net");a.evaluate("yaw=-1.75;pitch=-.02");a.wait_for_timeout(600);a.screenshot(path="test/demo24.png")
+  a.evaluate("yaw=0;pitch=-.45;act('page:fix')");desk(a,"d_fix")
+  a.evaluate("act('names')");desk(a,"d_fix_hidden");ck("no real names while hidden",a.evaluate("(()=>{const t=JSON.stringify([fixes(),pcLink().text,S.aps.map(nameOf)]);return !S.aps.some(a=>a.ssid&&t.includes(a.ssid))})()"));a.evaluate("yaw=-1.75;pitch=-.02");a.wait_for_timeout(500);a.screenshot(path="test/hidden.png");a.evaluate("act('names');yaw=0;pitch=-.45")
+  a.evaluate("act('tab:map')");a.wait_for_timeout(600);a.screenshot(path="test/map.png");desk(a,"d_map")
   a.evaluate("act('metric')");a.wait_for_timeout(500);a.screenshot(path="test/lag.png")
-  a.evaluate("act('mode');yaw=1.45;pitch=-.05");a.wait_for_timeout(600);a.screenshot(path="test/six.png")
-  a.evaluate("yaw=0;pitch=-.45");a.wait_for_timeout(600);a.screenshot(path="test/desk.png")
-  a.evaluate("act('guide')");a.wait_for_timeout(400);a.screenshot(path="test/guide.png");print("guide",a.evaluate("JSON.stringify(pcOptions())"))
-  a.evaluate("S.pc.freq=5975;S.pc.centre=5985;S.pc.width=80;S.pc.channel=5;rebuild()");a.wait_for_timeout(400);a.screenshot(path="test/guide80.png");print("80",a.evaluate("[pcOptions().list.map(x=>x.ch),pcOptions().best.ch,pcOptions().move]"))
-  for js in ("S.pc.freq=null","S.pc.freq=5180","S.pc=null"):a.evaluate(js+";rebuild()");a.wait_for_timeout(200);print(js,a.evaluate("[pcOptions(),buttons.map(b=>b.id)]"))
-  l=pg(1400,850);l.goto("http://localhost:47813/");l.wait_for_timeout(5000);print("title",l.title());print("live",l.evaluate("[S.aps.length,link&&link.bssid,S.error,mine().ssid,advise(BANDS[0]).text]"));l.screenshot(path="test/live.png")
-  v=pg(1800,900,True);v.goto("http://localhost:47813/");v.wait_for_timeout(3000);v.click("#vr");v.wait_for_timeout(1200);v.screenshot(path="test/xr.png")
-  # aim the controller at each button and press it
-  print("btns",v.evaluate("buttons.map(b=>b.id)"))
-  aim="""id=>{const b=buttons.find(b=>b.id===id),k=deskPlane(),q=add(add(k.c,k.r,((b.x+b.w/2)/DW-.5)*dw),k.u,(.5-(b.y+b.h/2)/DH)*dh),w=xf(place(desk),q,1),d=norm(sub(w,[H.x+.1,H.y-.2,H.z]));C.yaw=Math.atan2(-d[0],-d[2]);C.pitch=Math.asin(d[1]);SS.click()}"""
-  v.evaluate(aim,"pause");v.wait_for_timeout(500);print("paused",v.evaluate("S.paused"))
-  v.evaluate(aim,"mode");v.wait_for_timeout(300);print("mode",v.evaluate("mode"))
-  for i in range(6):
-    v.evaluate("H.x+=.5;H.z-=.3");v.wait_for_timeout(1100)
-  print("tiles",v.evaluate("tiles.size"),"lag",v.evaluate("JSON.stringify(lag)"));v.wait_for_timeout(3500);v.evaluate(aim,"metric");v.wait_for_timeout(300);print("metric",v.evaluate("metric"),"lag tiles",v.evaluate("[...tiles.values()].filter(t=>t.lags.length).map(t=>t.lags)"));v.evaluate("H.pitch=-.6");v.wait_for_timeout(300);v.screenshot(path="test/xrmap.png")
-  # grab the desk by its bar, move it, let go; then the same with the grip on the desk itself
-  v.evaluate(aim,"mode");v.wait_for_timeout(400)
+  # save, change the map, compare
+  a.evaluate("act('save')");desk(a,"d_count");a.wait_for_timeout(4500);ck("map saved",a.evaluate("maps.length===1&&memory('maps').length===1"))
+  a.evaluate("[...tiles.values()].forEach(t=>{t.d+=t.i>0?9:t.i<-2?-6:1;t.lags=t.lags.map(v=>t.i>0?v*.5:v)});act('page:saves')");desk(a,"d_saves")
+  a.evaluate("act('compare')");a.wait_for_timeout(500);a.screenshot(path="test/cmp.png");desk(a,"d_cmp");ck("same session needs no lining up",a.evaluate("!!cmp"))
+  a.evaluate("act('metric')");desk(a,"d_cmp2");a.evaluate("act('cmpview')");a.wait_for_timeout(300);ck("before view",a.evaluate("shownTiles().length")>30);a.evaluate("act('stopcmp')")
+  # a later session, standing elsewhere: lining up must recover the same places
+  err=a.evaluate("""(()=>{const pose={p:[1.3,1.6,-.7],yaw:.8},m=maps[0],inv={p:[0,0,0],yaw:0};startCompare(m,pose);
+    const at=place({p:[1.3,0,-.7],yaw:.8});let e=0;m.t.forEach(([x,z],i)=>{const w=xf(at,[x,0,z],1);e=Math.max(e,Math.hypot(w[0]-cmp.pts[i].x,w[2]-cmp.pts[i].z))});
+    const o=[...tiles.values()];saveMap(pose);startCompare(maps[0],pose);const e2=Math.max(...o.map((t,i)=>Math.hypot(cmp.pts[i].x-t.i*CELL,cmp.pts[i].z-t.j*CELL)));cmp=null;return [e,e2]})()""");ck("line up",max(err)<.02,err)
+  a.evaluate("for(let i=0;i<6;i++)saveMap({p:[0,0,0],yaw:0});act('page:saves')");ck("keeps five",a.evaluate("maps.length")==5);desk(a,"d_saves5");a.evaluate("while(maps.length)act('delete')");ck("delete",a.evaluate("[maps.length,page].join()")=="0,")
+  a.evaluate("act('tab:pc')");desk(a,"d_pc");a.evaluate("act('page:rec')");desk(a,"d_rec");a.evaluate("act('tab:more')");desk(a,"d_more")
+  for k in range(5):a.evaluate("tour=%d;rebuild()"%k);desk(a,"d_tour%d"%k)
+  a.evaluate("act('upno');S.pc.freq=5975;S.pc.centre=5985;S.pc.width=80;S.pc.channel=5;rebuild()");print("80",a.evaluate("[pcOptions().list.map(x=>x.ch),pcOptions().best.ch,pcOptions().move]"))
+  for js in ("S.pc.freq=null","S.pc.freq=5180","S.pc=null","S.aps=[];link=null"):
+    for t in ("net","pc","map","more"):a.evaluate(js+";act('tab:%s')"%t);a.wait_for_timeout(80)
+    a.evaluate("act('tab:net');act('page:fix')");a.wait_for_timeout(80)
+  l=pg(1400,850);l.goto("http://localhost:47813/");l.wait_for_timeout(5000);print("title",l.title());print("live",l.evaluate("[S.aps.length,link&&link.bssid,S.error,mine().ssid,JSON.stringify(S.update),JSON.stringify(fixes())]"));l.screenshot(path="test/live.png")
+  v=pg(1800,900,True);v.goto("http://localhost:47813/");v.wait_for_timeout(3000);v.click("#vr");v.wait_for_timeout(1000)
+  aim="""id=>{const b=buttons.find(b=>b.id===id);if(!b)throw Error("no button "+id+" in "+buttons.map(b=>b.id));const z=deskSize(),k=deskPlane(),q=add(add(k.c,k.r,((b.x+b.w/2)/z.pw-.5)*z.w),k.u,(.5-(b.y+b.h/2)/z.ph)*z.h),w=xf(place(deskFrame()),q,1),d=norm(sub(w,[H.x+.1,H.y-.2,H.z]));C.yaw=Math.atan2(-d[0],-d[2]);C.pitch=Math.asin(d[1]);SS.click()}"""
+  def press(q,i,ms=350):
+    q.evaluate(aim,i);q.wait_for_timeout(ms)
+    if overlap(q):print("FAIL overlapping buttons after",i)
+  ck("guide on first run",v.evaluate("tour")==0);v.screenshot(path="test/xrtour.png")
+  for k in range(4):press(v,"tournext")
+  press(v,"upyes",1500);ck("guide done, updates on",v.evaluate("tour===-1&&memory('toured')&&S.update.on"),v.evaluate("JSON.stringify(S.update)"));v.screenshot(path="test/xr.png")
+  press(v,"tab:more");press(v,"updates",600);ck("updates off",not v.evaluate("S.update.on"));press(v,"tab:net")
+  press(v,"pause",500);ck("pause",v.evaluate("S.paused"));press(v,"page:fix");ck("fix page",v.evaluate("page")=="fix");press(v,"page:")
+  press(v,"tab:map")
+  for i in range(6):v.evaluate("H.x+=.5;H.z-=.3");v.wait_for_timeout(1100)
+  v.wait_for_timeout(3500);press(v,"metric");ck("latency tiles",v.evaluate("[...tiles.values()].filter(t=>t.lags.length).length")>=1,v.evaluate("tiles.size"))
+  v.evaluate("H.pitch=-.6");v.wait_for_timeout(300);v.screenshot(path="test/xrmap.png")
+  press(v,"save",4600);ck("saved in VR",v.evaluate("maps.length")==1,v.evaluate("JSON.stringify(maps[0].pose)"))
+  press(v,"small",400);ck("small, no left hand",v.evaluate("isSmall()&&!wrist"));v.evaluate("SS.inputSources.push({handedness:'left',targetRayMode:'tracked-pointer',targetRaySpace:'ray',gripSpace:'grip'})")
+  v.evaluate("(()=>{const o=SS.fr.bind(SS);SS.fr=()=>{const f=o(),g=f.getPose;f.getPose=(s,r)=>{if(s!=='grip')return g(s,r);const p=g(s,r),c=Math.cos(H.yaw),n=Math.sin(H.yaw),m=p.transform.matrix.slice();m[12]=H.x-n*.4-c*.15;m[13]=H.y-.4;m[14]=H.z-c*.4+n*.15;return {transform:{matrix:m}}};return f}})()")
+  v.wait_for_timeout(400);ck("on the wrist",v.evaluate("!!wrist"));v.evaluate("H.pitch=-.5");v.wait_for_timeout(300);v.screenshot(path="test/wrist.png");desk(v,"d_small")
+  m0=v.evaluate("metric");press(v,"metric");ck("wrist button works",v.evaluate("metric")!=m0);press(v,"small");ck("big again",v.evaluate("!isSmall()"));v.evaluate("SS.inputSources.pop()")
+  press(v,"tab:net")
   point="""([x,y])=>{const k=deskPlane(),q=add(add(k.c,k.r,(x/DW-.5)*dw),k.u,(.5-y/DH)*dh),w=xf(place(desk),q,1),d=norm(sub(w,[H.x+.1,H.y-.2,H.z]));C.yaw=Math.atan2(-d[0],-d[2]);C.pitch=Math.asin(d[1])}"""
   fire="""t=>{const e=new Event(t);e.frame=SS.fr();e.inputSource=SS.inputSources[0];SS.dispatchEvent(e)}"""
-  for name,xy,on,off in (("bar",[600,872],"selectstart","selectend"),("grip",[500,300],"squeezestart","squeezeend")):
-    v.evaluate(point,xy);v.wait_for_timeout(200);b0=v.evaluate("xf(place(desk),deskPlane().c,1)")
-    v.evaluate(fire,on);v.wait_for_timeout(200);held=v.evaluate("xf(place(desk),deskPlane().c,1)");v.evaluate("C.yaw+=.6;C.pitch+=.35");v.wait_for_timeout(400)
-    if name=="bar":v.evaluate("H.yaw=C.yaw;H.pitch=-.1");v.wait_for_timeout(300);v.screenshot(path="test/grab.png")
+  at="xf(place(desk),deskPlane().c,1)"
+  for name,xy,on,off in (("bar",[600,962],"selectstart","selectend"),("grip",[500,300],"squeezestart","squeezeend")):
+    v.evaluate(point,xy);v.wait_for_timeout(200);b0=v.evaluate(at);v.evaluate(fire,on);v.wait_for_timeout(200);held=v.evaluate(at);v.evaluate("C.yaw+=.6;C.pitch+=.35");v.wait_for_timeout(400)
     if on=="selectstart":v.evaluate("SS.click()")
-    v.evaluate(fire,off);v.wait_for_timeout(200);after=v.evaluate("xf(place(desk),deskPlane().c,1)");v.evaluate("C.yaw-=.4");v.wait_for_timeout(300)
-    print(name,"start",b0,"no jump",max(abs(a-b) for a,b in zip(b0,held))<.02,"moved",after,"stays",v.evaluate("xf(place(desk),deskPlane().c,1)")==after,"mode",v.evaluate("mode"),"saved",v.evaluate("localStorage.desk"))
-  want=v.evaluate("panel");v.evaluate("SS.end()");v.wait_for_timeout(300);v.click("#vr");v.wait_for_timeout(900);print("next session keeps it",max(abs(a-b) for a,b in zip(want,v.evaluate("panel")))<.01,"in view of user",v.evaluate("Math.hypot(...sub(xf(place(desk),deskPlane().c,1),[H.x,H.y,H.z]))"))
-  v.evaluate(aim,"mode");v.wait_for_timeout(400);print("button after move -> mode",v.evaluate("mode"));v.evaluate(aim,"mode");v.wait_for_timeout(300)
-  v.evaluate(aim,"centre");v.wait_for_timeout(300);print("recentre",v.evaluate("[panel,localStorage.desk]"))
-  v.evaluate(aim,"exit");v.wait_for_timeout(300);print("xr after exit",v.evaluate("xr"))
-  # passthrough: paint a bright room wherever the headset would show the cameras
-  r=pg(1800,900,True);r.goto("file://"+os.path.abspath("src/index.html"));r.wait_for_timeout(1500)
+    v.evaluate(fire,off);v.wait_for_timeout(200);after=v.evaluate(at);v.evaluate("C.yaw-=.4");v.wait_for_timeout(300)
+    ck("grab "+name,max(abs(x-y) for x,y in zip(b0,held))<.02 and max(abs(x-y) for x,y in zip(b0,after))>.2 and v.evaluate(at)==after and v.evaluate("tab")=="net")
+  want=v.evaluate("panel");press(v,"room",1200);ck("switch to room view",v.evaluate("see&&!!xr&&SS.k==='immersive-ar'"));ck("keeps menu place, no guide again",max(abs(x-y) for x,y in zip(want,v.evaluate("panel")))<.01 and v.evaluate("tour")==-1)
+  press(v,"tab:map");press(v,"page:saves");press(v,"compare",300);ck("later session asks to line up",v.evaluate("count&&count.why")=="line up");v.wait_for_timeout(4500);ck("then compares",v.evaluate("!!cmp"));press(v,"stopcmp")
+  press(v,"centre");ck("recentre",v.evaluate("panel.join()===DESK0.join()"))
+  # stutter recorder, on the simulated radio
+  press(v,"tab:pc");press(v,"page:rec");press(v,"recstart",7500);ck("recording",v.evaluate("rec.on&&rec.secs>=3&&rec.events"),v.evaluate("JSON.stringify([rec.secs,rec.typical,rec.source,rec.buckets.length])"));press(v,"recstop",2000);ck("stopped",not v.evaluate("rec.on"))
+  press(v,"exit");ck("exit",v.evaluate("xr===null"))
+  r=pg(1800,900,True);r.add_init_script(seen);r.goto("file://"+os.path.abspath("src/index.html"));r.wait_for_timeout(1500)
   r.evaluate("(()=>{const o=gl.clearColor.bind(gl);window.dimSeen=[];gl.clearColor=(x,y,z,a)=>{if(see){dimSeen.push(a);const k=.75*(1-a);o(x+k,y+k,z+k,1)}else o(x,y,z,a)}})()")
   r.click("#ar");r.wait_for_timeout(1200);r.evaluate("H.yaw=.15;H.pitch=-.12");r.wait_for_timeout(400);r.screenshot(path="test/ar.png")
-  print("ar btns",r.evaluate("buttons.map(b=>b.t)"))
-  r.evaluate(aim,"guide");r.wait_for_timeout(400);print("guide open",r.evaluate("guide"));r.evaluate(aim,"guide");r.wait_for_timeout(300)
-  for i in range(3):r.evaluate(aim,"room");r.wait_for_timeout(300);print("dim",r.evaluate("dimSeen.at(-1)"))
-  r.evaluate(aim,"mode");r.wait_for_timeout(300);print("map dim",r.evaluate("dimSeen.at(-1)"))
+  got=[r.evaluate("dimSeen.at(-1)")]
+  for i in range(3):press(r,"room");got.append(r.evaluate("dimSeen.at(-1)"))
+  ck("dimming in networks",got==[.6,0,.95,.6],got)
+  press(r,"tab:map");got=[r.evaluate("dimSeen.at(-1)")];press(r,"room");got.append(r.evaluate("dimSeen.at(-1)"));ck("dimming in room map",got==[0,.45],got);ck("remembered",r.evaluate("memory('mapDim')")==1)
   b.close()
  import urllib.request as u
  def st(h):
