@@ -103,3 +103,5 @@ func steamVRList(what string) int {
 	}
 	return isOff
 }
+
+func testHeadset() string { return os.Getenv("WCPC_TEST_HEADSET") }

@@ -5,10 +5,10 @@ Listens on this device only. Wi-Fi data never leaves it. The only internet reque
 optional update check, which downloads a version number from GitHub, and the update itself
 if you press Update now.
 """
-import argparse, bisect, glob, json, os, re, shutil, signal, socket, statistics, subprocess, sys, tempfile, threading, time, urllib.request
+import argparse, bisect, glob, ipaddress, json, os, re, shutil, signal, socket, statistics, subprocess, sys, tempfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.8"
+VERSION = "1.9"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
@@ -611,6 +611,85 @@ def read_number(path):
         return None
 
 
+class Share:
+    """Lets the Windows app fetch recordings over the headset's own link to the PC adapter.
+
+    That link is a private network between the headset and the adapter. This listens there and
+    nowhere else, hands out recordings only (see for_pc), and can't be told to do anything."""
+    PORT = 47815
+    KEEP = 5
+
+    def __init__(self, scanner):
+        self.scanner, self.srv, self.at = scanner, None, None
+
+    @staticmethod
+    def address(dev):
+        code, out, _ = run(["ip", "-4", "-o", "addr", "show", "dev", dev], 3)
+        m = None if code else re.search(r"\binet (\d+\.\d+\.\d+\.\d+/\d+)", out)
+        return m.group(1) if m else None
+
+    def loop(self):
+        while True:
+            try:
+                info = self.scanner.pc_link()
+                addr = self.address(info["iface"]) if info else None
+                want = (info["iface"], addr) if addr else None
+                if want != self.at:
+                    self.close()
+                    if want:
+                        self.open(*want)
+            except Exception as e:      # the link comes and goes; the next round tries again
+                print("PC sharing:", e, flush=True)
+            time.sleep(10)
+
+    def close(self):
+        if self.srv:
+            self.srv.shutdown()
+            self.srv.server_close()
+        self.srv = self.at = None
+
+    def open(self, dev, addr):
+        net = ipaddress.ip_interface(addr)
+        recorder = self.scanner.recorder
+
+        class Server(ThreadingHTTPServer):
+            daemon_threads = True
+
+            def server_bind(self):
+                try:                    # refuse anything that arrives by another network
+                    self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, dev.encode() + b"\0")
+                except OSError:
+                    pass
+                super().server_bind()
+
+        class Handler(BaseHTTPRequestHandler):
+            timeout = 5
+
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                # The extra header keeps web pages out: a browser won't send it across sites.
+                ok = (ipaddress.ip_address(self.client_address[0]) in net.network and not self.headers.get("Origin")
+                      and self.headers.get("Host") == "%s:%d" % (net.ip, Share.PORT) and self.headers.get("X-Wifi-Congestion") == "1")
+                m = re.fullmatch(r"/recording/(\d+)", self.path)
+                val = None
+                if ok and self.path == "/recordings":
+                    val = {"app": "wifi-congestion-vr", "recordings": recorder.offered()}
+                elif ok and m:
+                    val = recorder.hand_over(int(m.group(1)))
+                body = json.dumps(val, separators=(",", ":")).encode() if val else b""
+                self.send_response(200 if val else 404 if ok else 403)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.srv = Server((str(net.ip), self.PORT), Handler)
+        self.at = (dev, addr)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+
 class Recorder:
     """Watches a PC stream from the headset's side: once a second for most readings,
     twenty times a second for gaps in the data. It sends nothing over the network."""
@@ -625,6 +704,7 @@ class Recorder:
         self.thread = None
         self.cache = (None, None)
         self.watch, self.gap = None, None
+        self.sent = None        # the last finished recording that the Windows app fetched
         self.channel = old.get("channel")
         self.past = [p for p in load_json("history.json", []) if isinstance(p, dict) and p.get("when")]
         if self.rows and all(p["when"] != self.when for p in self.past):
@@ -636,6 +716,42 @@ class Recorder:
             self.past = [p for p in self.past if p["when"] != self.when]
             self.past = sorted(self.past + [summary(res, self.when, self.channel)], key=lambda p: -p["when"])[:10]
             save_json("history.json", self.past)
+
+    def _pc_files(self):
+        """Finished recordings kept for the Windows app, newest first: {start: path}."""
+        found = {}
+        for p in glob.glob(os.path.join(DATA, "for-pc-*.json")):
+            m = re.search(r"for-pc-(\d+)-(\d+)\.json$", p)
+            if m:
+                found[int(m.group(1))] = (p, int(m.group(2)))
+        return dict(sorted(found.items(), reverse=True))
+
+    def _keep_for_pc(self):
+        res = self.info()
+        if not res["typical"]:
+            return      # nothing was streamed, so there's nothing to line up with
+        for p, _ in [f for w, f in self._pc_files().items() if w == int(self.when)]:
+            os.remove(p)
+        save_json("for-pc-%d-%d.json" % (self.when, len(self.rows)), for_pc(self.when, self.rows, self.faults, res))
+        for p, _ in list(self._pc_files().values())[Share.KEEP:]:
+            os.remove(p)
+
+    def offered(self):
+        out = [{"when": w, "rows": n, "on": False} for w, (p, n) in self._pc_files().items() if not (self.on and w == int(self.when))]
+        if self.on and self.rows:
+            out.insert(0, {"when": int(self.when), "rows": len(self.rows), "on": True})
+        return out
+
+    def hand_over(self, when):
+        """One recording for the Windows app. The PC asks once its stream has ended."""
+        if self.on and self.when and when == int(self.when):
+            val = for_pc(self.when, list(self.rows), list(self.faults), self.info())
+        else:
+            p = self._pc_files().get(when)
+            val = load_json(os.path.basename(p[0]), {}) if p else {}
+            if val:
+                self.sent = when
+        return val or None
 
     def report(self):
         """Save the report where the person can find it, and say where."""
@@ -815,6 +931,10 @@ class Recorder:
         if self.when == mine:
             self._save()
             self._remember()
+            try:
+                self._keep_for_pc()
+            except OSError as e:
+                print("Can't keep the recording for the PC:", e, flush=True)
             self.on = False
 
     def _note(self, log):
@@ -831,7 +951,7 @@ class Recorder:
         key = (self.when, len(rows), len(faults))
         if self.cache[0] != key:
             self.cache = (key, analyse(rows, faults, bool(self.log)))
-        return dict(self.cache[1], on=self.on, when=self.when, events=self.events, log=bool(self.log),
+        return dict(self.cache[1], on=self.on, when=self.when, events=self.events, log=bool(self.log), sent=bool(self.when) and self.sent == int(self.when),
                     channel=self.channel, past=[p for p in self.past if p["when"] != self.when], secs=round(rows[-1][0]) if rows else 0)
 
 
@@ -1210,6 +1330,7 @@ def main():
     scanner.updates, scanner.recorder = Updates(), Recorder(scanner)
     threading.Thread(target=scanner.loop, daemon=True).start()
     threading.Thread(target=scanner.lag_loop, daemon=True).start()
+    threading.Thread(target=Share(scanner).loop, daemon=True).start()
     if args.no_browser:
         print("Open http://localhost:%d/" % args.port)
         threading.Thread(target=srv.serve_forever, daemon=True).start()

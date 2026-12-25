@@ -145,3 +145,5 @@ func dataDir() string {
 	}
 	return filepath.Join(os.TempDir(), "WifiCongestionPC")
 }
+
+func testHeadset() string { return "" }

@@ -48,7 +48,7 @@ p = go("--no-window")
 with sync_playwright() as pw:
     g = pw.chromium.launch().new_page(viewport=dict(width=1040, height=900), device_scale_factor=1.5, locale="en-GB", timezone_id="Europe/London")
     g.on("pageerror", lambda e: ck("no page errors", False, e)); g.goto(P); g.wait_for_selector("#verdict")
-    ck("invites a headset file", "Did you record this stream" in g.inner_text("#body"))
+    ck("invites a headset file", "Record your streams in the headset app too" in g.inner_text("#body"))
     put = lambda b: (g.set_input_files("#file", {"name": "x.json", "mimeType": "application/json", "buffer": b.encode()}), g.wait_for_timeout(700), g.inner_text("#toast"))[2]
     ck("another day's recording", put(json.dumps(wrong)).startswith("No stream on this PC between"), g.inner_text("#toast"))
     ck("some other json", put('{"a":1}') == "That isn't a recording from the headset app.")

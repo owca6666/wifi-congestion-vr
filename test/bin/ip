@@ -1,2 +1,5 @@
 #!/bin/bash
-echo "default via ${GW:-127.0.0.1} proto dhcp"
+case "$*" in
+*addr*) [ -z "$NOLINK" ] && echo "5: wlanap    inet 127.0.0.1/8 scope global wlanap";;
+*) echo "default via ${GW:-127.0.0.1} proto dhcp";;
+esac

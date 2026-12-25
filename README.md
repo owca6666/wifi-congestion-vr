@@ -127,10 +127,13 @@ Record a stream in the headset app too, and you can put both on one timeline. Th
 
 ![Late frames on the PC above the headset's signal, channel use and scans, with three pauses lining up with scans](docs/pc-both.png)
 
-1. In the headset app, press **Start recording** under **PC link > Stutter recorder**, then stream as usual.
-2. Afterwards, press **Stop**, then **Save files**.
-3. Copy the `stutter-recording` file from the headset's Downloads folder to your PC, for example with a microSD card or cloud storage.
-4. In the Windows app, press **Open a file** and choose it. The app finds the right stream by its time, and lines up the two clocks if they differ.
+1. Keep both apps open, and use the wireless adapter that came with the Steam Frame.
+2. In the headset app, press **Start recording** under **PC link > Stutter recorder**, then stream as usual.
+3. Stop streaming. A few seconds later, the headset's side appears in the Windows app by itself.
+
+The app finds the right stream by its time, and lines up the two clocks if they differ. Nothing is copied while you stream. If the Windows app wasn't open, it picks up your last five recordings the next time both apps are.
+
+**Streaming over home Wi-Fi without the adapter?** Copy it by hand: press **Save files** in the headset app, move the `stutter-recording` file from Downloads to your PC, and choose it with **Open a file**.
 
 ### What the causes mean
 
@@ -148,7 +151,7 @@ Record a stream in the headset app too, and you can put both on one timeline. Th
 - It keeps your last 30 sessions. Pick an older one from the list at the top.
 - **Copy report** gives a summary that's safe to post: it has no network addresses or serial numbers. **Open a file** also reads a `driver_vrlink.txt` from someone else.
 - Its results come from SteamVR's own streaming log. It also notes how busy your processor and memory are, and your graphics card if it's an NVIDIA one.
-- It needs no admin rights and sends nothing anywhere. The only setting it can change is **Start with SteamVR**, which is off until you turn it on. To remove the app, turn that off, quit it, then delete the `.exe` and the folder `%LOCALAPPDATA%\WifiCongestionPC`.
+- It needs no admin rights and sends nothing to the internet. It only talks to the headset, to fetch your recordings. The only setting it can change is **Start with SteamVR**, which is off until you turn it on. To remove the app, turn that off, quit it, then delete the `.exe` and the folder `%LOCALAPPDATA%\WifiCongestionPC`.
 
 ## The menu
 
@@ -171,7 +174,7 @@ Record a stream in the headset app too, and you can put both on one timeline. Th
 
 ## Privacy
 
-The scanner listens on `localhost` only, and your Wi-Fi data never leaves the headset. The latency test only contacts your own router. Saved maps, your last recording and your settings are stored on the headset, and uninstalling removes them. They don't contain network names. From the headset's streaming log, the recorder keeps only the time and type of each fault.
+The scanner listens on `localhost` only. One thing can leave the headset: the Windows app can fetch stutter recordings over the headset's own link to its PC adapter. That's a private network, so your home Wi-Fi and the internet can't reach it. Recordings hold readings, times and causes, never network names or addresses. The latency test only contacts your own router. Saved maps, your recent recordings and your settings are stored on the headset, and uninstalling removes them. They don't contain network names. From the headset's streaming log, the recorder keeps only the time and type of each fault.
 
 The update check is off unless you turn it on. It downloads one version number from GitHub when the app opens. **Update now** downloads the new version from there.
 

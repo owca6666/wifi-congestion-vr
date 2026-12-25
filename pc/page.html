@@ -120,7 +120,7 @@ function chart(s,felt){
   return g;
 }
 function draw(){
-  const s=opened?opened[0]:st&&st.session,b=$("body"),felt=st?st.feltMs:50,k=JSON.stringify([s,st&&st.log,st&&st.streaming,opened&&opened.length]);
+  const s=opened?opened[0]:st&&st.session,b=$("body"),felt=st?st.feltMs:50,k=JSON.stringify([s,st&&st.log,st&&st.linked,st&&st.streaming,opened&&opened.length]);
   const L=opened?opened.map((x,i)=>({id:"file"+i,when:x.when,secs:x.secs,verdict:x.verdict})):st?st.sessions:[];
   if(k===key)return;key=k;
   $("live").hidden=!(st&&st.streaming)||!!opened;$("copy").hidden=!s;
@@ -135,7 +135,7 @@ function draw(){
   if(s.advice.length)out.push(el("h2",{},s.verdict==="minor"?"If you want it smoother":"What to try"),el("ol",{class:"advice"},...s.advice.map(a=>el("li",{},el("b",{},a.title),el("span",{},a.how)))));
   out.push(el("h2",{},"Through the session"),el("div",{class:"chart"},chart(s,felt),el("div",{class:"key"},...s.causes.map(c=>el("span",{},el("i",{style:"background:"+css(c.cause)}),CAUSE[c.cause][0]+" ("+c.n+")")),el("span",{},el("i",{style:"background:#ec4b4f;border-radius:50%"}),"Pause you may notice")),el("p",{class:"note"},"Small bars and small dots are normal on any wireless stream."),
     ...(s.headset?[el("p",{},el("b",{},"From the headset")),headsetChart(s,felt),el("div",{class:"key"},...[["headset","Signal, higher is better"],["others","Other networks using the channel"],["scan","Headset scanning"]].map(([k,t])=>el("span",{},el("i",{style:"background:"+css(k)}),t))),el("p",{class:"note"},bothSides(s))]:[])));
-  if(!s.headset&&!s.live&&!opened&&s.verdict!=="waiting")out.push(el("p",{class:"note"},"Did you record this stream in the headset app too? Press Save files there, then open the stutter-recording file here to see both sides together."));
+  if(!s.headset&&!s.live&&!opened&&s.verdict!=="waiting")out.push(el("p",{class:"note"},st.linked?"The headset app is connected. If you record a stream there too, it's added here by itself.":"Record your streams in the headset app too, and its side is added here by itself when the stream ends. That works through the Steam Frame's wireless adapter, while the headset app is open."));
   const M=moments(s,felt);
   if(M.length)out.push(el("h2",{},"Moments to look at"),el("div",{class:"tablewrap"},el("table",{},el("thead",{},el("tr",{},...["When","What happened","Main cause","This PC at the time",...(s.headset?["The headset at the time"]:[])].map(t=>el("th",{},t)))),el("tbody",{},...M.map(m=>el("tr",{},
     el("td",{class:"n"},m.end?clock(m.t)+" to "+clock(m.end):clock(m.t)),el("td",{},m.what),el("td",{},el("span",{class:"dot",style:"background:"+css(m.cause)}),CAUSE[m.cause][0]+(m.also?", "+low(m.also):"")),el("td",{},loadText(m.pc)||"Not recorded"),...(s.headset?[el("td",{},sawText(m.hs))]:[])))))),

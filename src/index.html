@@ -629,6 +629,7 @@ function drawRecorder(dim){
     if(q.double)L.push("Video may be sent twice. Try streaming with home Wi-Fi off.");
     else if(q.typical&&!q.log&&q.secs>20)L.push("The headset's streaming log wasn't available, so causes are less certain.");
     else if(q.typical&&!M.length&&q.repaired)L.push("Lost data was repaired in time "+q.repaired+" times.");
+    if(q.sent&&!q.on)L.splice(3,0,"Copied to the app on your PC.");
     L.slice(0,4).forEach((t,i)=>text(t,48,398+i*40,32,"#eaf1f7",i?400:600,1100));
     if(M.length)text(total+(total===1?" stutter":" stutters"),1152-150,84,32,"#ffffff",600);
   }else wrap("Finds out why PC streaming stutters. Press Start recording, then play from your PC as usual and leave this app open in the background. When you come back, you'll see each stutter and what caused it.",48,150,34,1090,dim);

@@ -26,7 +26,7 @@ import (
 
 const (
 	appName = "Wi-Fi Congestion for PC"
-	version = "1.3"
+	version = "1.4"
 	port    = 47814
 	keep    = 30 // finished sessions to remember
 )
@@ -57,7 +57,11 @@ type App struct {
 	auto        string // whether the app starts with SteamVR: on, off, missing or unknown
 	autoProblem string
 	asked       bool
-	once        sync.Once
+
+	linked    bool             // the headset app answered over the adapter
+	fetched   map[int64]string // what was last taken of each recording; only fetchLoop uses it
+	fetchDone chan struct{}
+	once      sync.Once
 }
 
 func (a *App) findLog() string {
@@ -409,7 +413,7 @@ func (a *App) state(pick string) any {
 		}
 	}
 	return map[string]any{"app": appName, "version": version, "log": a.path != "", "streaming": a.streaming(),
-		"sessions": items, "session": cur, "feltMs": feltMs, "roughPct": roughPct, "auto": a.auto, "autoProblem": a.autoProblem}
+		"sessions": items, "session": cur, "feltMs": feltMs, "roughPct": roughPct, "auto": a.auto, "autoProblem": a.autoProblem, "linked": a.linked}
 }
 
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -552,7 +556,8 @@ func main() {
 		showError("Another program is using the connection this app needs (port " + strconv.Itoa(port) + "). Restart your PC and try again.")
 		return
 	}
-	a := &App{parser: &Parser{}, leave: time.Now().Add(2 * time.Minute), quit: make(chan struct{}), quiet: arg == quietly}
+	a := &App{parser: &Parser{}, leave: time.Now().Add(2 * time.Minute), quit: make(chan struct{}), quiet: arg == quietly,
+		fetched: map[int64]string{}, fetchDone: make(chan struct{})}
 	a.load()
 	a.loadRecordings()
 	// The session before last is still in SteamVR's previous log.
@@ -570,6 +575,7 @@ func main() {
 	defer cancel()
 	a.poll()
 	go a.run()
+	go a.fetchLoop()
 	gpuDone := make(chan struct{})
 	go func() { a.watchGPU(ctx); close(gpuDone) }()
 	srv := &http.Server{Handler: a, ReadHeaderTimeout: 10 * time.Second}
@@ -582,6 +588,10 @@ func main() {
 	a.mu.Lock()
 	a.keepFinished(true) // a stream that is still going would otherwise lose its PC readings
 	a.mu.Unlock()
+	select { // take the headset's recording along, if there is one
+	case <-a.fetchDone:
+	case <-time.After(8 * time.Second):
+	}
 	cancel() // stop NVIDIA's tool too, rather than leave it running
 	select {
 	case <-gpuDone:
