@@ -107,6 +107,39 @@ func TestReconnect(t *testing.T) {
 	}
 }
 
+// When pauses are the problem, a handful of late frames mustn't decide the first tip.
+func TestPauseAdvice(t *testing.T) {
+	win := at(75, "[ProblemAttribution] 1800 frames, outcomes:")
+	few := at(75, "[ProblemAttribution] 1800 frames, outcomes: DisplayedLate 6") + at(75, "[ProblemAttribution]   DisplayedLate (6) with: DecodeSlow 6")
+	many := at(75, "[ProblemAttribution] 1800 frames, outcomes: DisplayedLate 900") + at(75, "[ProblemAttribution]   DisplayedLate (900) with: AppSlow 900")
+	gap := at(66, "Connection inactive at 66") + at(69, "Connection active at 69")
+	pauses := ""
+	for i := 0; i < 6; i++ {
+		pauses += at(76+float64(i), "Bad link event: d=90 ms 350.0 mbit/s -> 350.0 mbit/s, ping 2 ms, holdoff 1, auto 0")
+	}
+	down := []time.Time{base.Add(63 * time.Second)}
+	for _, c := range []struct {
+		name, with string
+		drops      []time.Time
+		tips       []string
+	}{
+		{"pauses", few + pauses, nil, []string{"lower bitrate"}}, {"dropped", gap + few + pauses, nil, []string{"connection dropped", "lower bitrate"}},
+		{"adapter", gap + few + pauses, down, []string{"adapter lost", "lower bitrate"}}, {"one drop", gap + win, nil, []string{"connection dropped"}},
+		{"another time", gap + win, []time.Time{base.Add(30 * time.Second)}, []string{"connection dropped"}}, {"mostly the game", gap + many, down, []string{"ran late", "adapter lost"}},
+	} {
+		s := finish(parse(strings.Replace(session(120), win, c.with, 1) + at(130, "Connection inactive at 130")).Sessions[0], nil)
+		markDrops(s, c.drops)
+		score(s)
+		ok := len(s.Advice) == len(c.tips)
+		for i := range c.tips {
+			ok = ok && strings.Contains(s.Advice[i].Title, c.tips[i])
+		}
+		if !ok {
+			t.Errorf("%s: %s %+v", c.name, s.Verdict, s.Advice)
+		}
+	}
+}
+
 func TestLoadAdvice(t *testing.T) {
 	x := strings.Replace(session(60), at(45, "[ProblemAttribution] 1800 frames, outcomes:"),
 		at(45, "[ProblemAttribution] 1800 frames, outcomes: DisplayedLate 400")+at(45, "[ProblemAttribution]   DisplayedLate (400) with: AppSlow 400"), 1)

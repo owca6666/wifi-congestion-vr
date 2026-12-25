@@ -79,7 +79,7 @@ function moments(s,felt){const rough=st?st.roughPct:3;
   const L=[];
   for(const w of s.windows)if(!w.start&&w.bad&&pct(w.bad,w.frames)>=rough)L.push({t:w.t-w.len,end:w.t,cause:w.cause,what:w.bad+" of "+w.frames+" frames late or missing",also:w.also,pc:w.pc,hs:w.headset,rank:pct(w.bad,w.frames)*10});
   for(const h of s.hiccups){
-    if(h.kind==="lost")L.push({t:h.t,cause:"wifi",what:"Connection lost for "+one(h.ms/1000)+" s",pc:h.pc,hs:h.headset,rank:1e6});
+    if(h.kind==="lost")L.push({t:h.t,cause:"wifi",what:"Connection lost for "+one(h.ms/1000)+" s"+(h.adapter?". The adapter's link went down":""),pc:h.pc,hs:h.headset,rank:1e6});
     else if(h.kind==="reset")L.push({t:h.t,cause:"wifi",what:"Video had to restart",pc:h.pc,hs:h.headset,rank:500});
     else if(h.ms>=felt)L.push({t:h.t,cause:h.kind==="encoder"?"encode":"wifi",what:"Paused for "+Math.round(h.ms)+" ms",pc:h.pc,hs:h.headset,rank:h.ms});
   }

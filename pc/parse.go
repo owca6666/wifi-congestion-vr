@@ -36,6 +36,7 @@ type Hiccup struct {
 	Kind    string  `json:"kind"` // "hiccup", "reset", "encoder" or "lost"
 	PC      *Load   `json:"pc,omitempty"`
 	Headset *At     `json:"headset,omitempty"`
+	Adapter bool    `json:"adapter,omitempty"` // lost because the adapter's own link went down
 }
 
 type Session struct {
@@ -446,20 +447,21 @@ func per10(s *Session) float64 {
 }
 
 func judge(s *Session) {
-	pct, felt, rough, lost := badPct(s), float64(s.Felt), 0.0, false
+	pct, felt, rough, lost, adapter := badPct(s), float64(s.Felt), 0.0, false, false
 	for _, w := range s.Windows {
 		if !w.Start && w.Frames > 0 && 100*float64(w.Bad)/float64(w.Frames) >= roughPct {
 			rough++
 		}
 	}
 	for _, h := range s.Hiccups {
-		lost = lost || h.Kind == "lost"
+		lost, adapter = lost || h.Kind == "lost", adapter || h.Adapter
 	}
 	// Every wireless stream drops a few frames, and loading a game always costs some. Allow for that.
+	fewLate := pct < 1 && rough <= math.Max(1, s.Secs/600)
 	switch {
 	case s.Frames == 0:
 		s.Verdict = "waiting"
-	case pct < 1 && felt <= math.Max(1, s.Secs/300) && rough <= math.Max(1, s.Secs/600) && !lost:
+	case fewLate && felt <= math.Max(1, s.Secs/300) && !lost:
 		s.Verdict = "smooth"
 	case pct < 2.5 && felt <= math.Max(3, s.Secs/60):
 		s.Verdict = "minor"
@@ -492,7 +494,8 @@ func judge(s *Session) {
 			network++
 		}
 	}
-	wifi := most("wifi") || float64(network) >= math.Max(2, s.Secs/300)
+	pauses := float64(network) >= math.Max(2, s.Secs/300)
+	wifi := most("wifi") || pauses
 	busy := func(get func(Load) float64, full float64) bool { // was the PC short of this while the game ran late?
 		hits, seen := 0, 0
 		for _, w := range s.Windows {
@@ -525,8 +528,15 @@ func judge(s *Session) {
 			}
 		},
 		"wifi": func() {
+			if adapter {
+				add("The adapter lost the headset", "The adapter's own link went down, not only the video. Put it in the open where it can see the headset, and try another USB port.")
+			} else if lost {
+				add("The connection dropped", "If you didn't take the headset off, put the adapter in the open where it can see the headset.")
+			}
 			if wifi {
-				if s.Auto == 0 && s.Bitrate >= 150 {
+				if lost && (s.Auto != 0 || s.Bitrate < 150) {
+					add("Try another PC channel", "The Wi-Fi link had hiccups too. PC link in the headset app shows how busy each channel is.")
+				} else if s.Auto == 0 && s.Bitrate >= 150 {
 					add("Try a lower bitrate", "It's fixed at "+strconv.Itoa(int(s.Bitrate))+" Mbit/s and doesn't drop when the connection struggles. Try "+strconv.Itoa(int(math.Round(s.Bitrate*0.6/10)*10))+", or automatic if you have that option.")
 				} else {
 					add("The Wi-Fi link had hiccups", "Put the adapter in the open where it can see the headset, and try another PC channel.")
@@ -548,7 +558,11 @@ func judge(s *Session) {
 		},
 	}
 	done := map[string]bool{}
-	for _, c := range append(append([]Share{}, s.Causes...), Share{Cause: "wifi"}) {
+	causes := append(append([]Share{}, s.Causes...), Share{Cause: "wifi"})
+	if fewLate && (pauses || lost) { // the pauses are the problem, not what made a few frames late
+		causes = causes[len(causes)-1:]
+	}
+	for _, c := range causes {
 		g := c.Cause
 		if g == "gpu" {
 			g = "game"

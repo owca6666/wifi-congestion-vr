@@ -150,7 +150,7 @@ The app finds the right stream by its time, and lines up the two clocks if they 
 
 - It keeps your last 30 sessions. Pick an older one from the list at the top.
 - **Copy report** gives a summary that's safe to post: it has no network addresses or serial numbers. **Open a file** also reads a `driver_vrlink.txt` from someone else.
-- Its results come from SteamVR's own streaming log. It also notes how busy your processor and memory are, and your graphics card if it's an NVIDIA one.
+- Its results come from SteamVR's own streaming log. It also notes how busy your processor, memory and graphics card are (NVIDIA cards only), and when the adapter loses the headset.
 - It needs no admin rights and sends nothing to the internet. It only talks to the headset, to fetch your recordings. The update check, at the top of the app, is off unless you turn it on, and only reads a version number from GitHub. The only setting it can change is **Start with SteamVR**, which is off until you turn it on. To remove the app, turn that off, quit it, then delete the `.exe` and the folder `%LOCALAPPDATA%\WifiCongestionPC`.
 
 ## The menu

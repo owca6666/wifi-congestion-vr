@@ -26,7 +26,7 @@ import (
 
 const (
 	appName = "Wi-Fi Congestion for PC"
-	version = "1.5.3"
+	version = "1.5.4"
 	port    = 47814
 	keep    = 30 // finished sessions to remember
 )
@@ -42,6 +42,7 @@ type App struct {
 	head    []byte // first line of the log, to notice when SteamVR starts a new one
 	part    []byte
 	loads   []Load
+	drops   []time.Time // when the adapter's own link went down
 	saved   []*Session
 	smi     [3]float64 // GPU %, graphics memory %, temperature
 	smiAt   time.Time
@@ -228,14 +229,34 @@ func (a *App) complete(s *Session) *Session {
 		}
 		for i := range d.Hiccups {
 			for _, h := range o.Hiccups {
-				if d.Hiccups[i].PC == nil && h.PC != nil && math.Abs(h.T-d.Hiccups[i].T) < 0.1 {
-					d.Hiccups[i].PC = h.PC
+				if math.Abs(h.T-d.Hiccups[i].T) < 0.1 {
+					if d.Hiccups[i].PC == nil {
+						d.Hiccups[i].PC = h.PC
+					}
+					d.Hiccups[i].Adapter = d.Hiccups[i].Adapter || h.Adapter
 				}
 			}
 		}
-		score(d)
 	}
+	markDrops(d, a.drops)
+	score(d)
 	return d
+}
+
+// markDrops notes which lost connections came with the adapter's own link going down. SteamVR can
+// take a few seconds to notice.
+func markDrops(s *Session, drops []time.Time) {
+	for i := range s.Hiccups {
+		h := &s.Hiccups[i]
+		if h.Kind != "lost" {
+			continue
+		}
+		for _, t := range drops {
+			if at := t.Sub(s.When).Seconds(); at > h.T-10 && at < h.T+h.Ms/1000 {
+				h.Adapter = true
+			}
+		}
+	}
 }
 
 // all lists every known session, newest first.
@@ -329,9 +350,24 @@ func parseSMI(l string) (v [3]float64, ok bool) {
 
 func (a *App) run() {
 	idle, total, _ := cpuTimes()
+	joined := false
 	for {
 		a.poll()
 		time.Sleep(time.Second)
+		a.mu.Lock()
+		recent := time.Since(a.parser.last) < 2*time.Minute // a stream, or a gap in one
+		a.mu.Unlock()
+		if recent {
+			now := onAdapter()
+			if joined && !now {
+				a.mu.Lock()
+				a.drops = append(a.drops[max(0, len(a.drops)-99):], time.Now())
+				a.mu.Unlock()
+			}
+			joined = now
+		} else {
+			joined = false
+		}
 		l := Load{CPU: -1, RAM: math.Round(memoryUsed()), GPU: -1, VRAM: -1, GPUTemp: -1, at: time.Now()}
 		if i, t, ok := cpuTimes(); ok && t > total {
 			l.CPU = math.Round(100 * (1 - float64(i-idle)/float64(t-total)))
