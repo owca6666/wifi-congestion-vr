@@ -68,6 +68,12 @@ func hide(*exec.Cmd) {}
 
 func openWindow(url string) bool { return exec.Command("xdg-open", url).Start() == nil }
 
+// windowOpen is only known on Windows. The tests stand in for it with a file.
+func windowOpen() bool {
+	_, err := os.Stat(os.Getenv("WCPC_TEST_WINDOW"))
+	return err == nil
+}
+
 func showError(text string) { fmt.Fprintln(os.Stderr, text) }
 
 func dataDir() string { return home(".local", "share", "wifi-congestion-pc") }

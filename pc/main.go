@@ -26,7 +26,7 @@ import (
 
 const (
 	appName = "Wi-Fi Congestion for PC"
-	version = "1.1"
+	version = "1.2"
 	port    = 47814
 	keep    = 30 // finished sessions to remember
 )
@@ -46,7 +46,7 @@ type App struct {
 	smi     [3]float64 // GPU %, graphics memory %, temperature
 	smiAt   time.Time
 	viewers int
-	seen    time.Time
+	leave   time.Time // when to quit if no window comes back
 	quit    chan struct{}
 	once    sync.Once
 }
@@ -135,7 +135,7 @@ func (a *App) keepFinished(all bool) {
 			continue
 		}
 		s.Live = false
-		done := finish(s, a.loads)
+		done := a.complete(s)
 		if done.Frames == 0 {
 			continue
 		}
@@ -169,12 +169,46 @@ func (a *App) keepFinished(all bool) {
 	}
 }
 
+// complete adds up a session. If the app was closed and opened again partway through the stream,
+// it keeps the PC readings saved the first time.
+func (a *App) complete(s *Session) *Session {
+	d := finish(s, a.loads)
+	for _, o := range a.saved {
+		if !o.When.Equal(d.When) {
+			continue
+		}
+		for i := range d.Windows {
+			for _, w := range o.Windows {
+				if d.Windows[i].PC == nil && w.PC != nil && math.Abs(w.T-d.Windows[i].T) < 1 {
+					d.Windows[i].PC = w.PC
+				}
+			}
+		}
+		for i := range d.Hiccups {
+			for _, h := range o.Hiccups {
+				if d.Hiccups[i].PC == nil && h.PC != nil && math.Abs(h.T-d.Hiccups[i].T) < 0.1 {
+					d.Hiccups[i].PC = h.PC
+				}
+			}
+		}
+		score(d)
+	}
+	return d
+}
+
 // all lists every known session, newest first.
 func (a *App) all() []*Session {
-	out := append([]*Session{}, a.saved...)
+	out := []*Session{}
+	live := map[int64]bool{}
 	for _, s := range a.parser.Sessions {
 		if s.Live {
-			out = append(out, finish(s, a.loads))
+			out = append(out, a.complete(s))
+			live[s.When.UnixMilli()] = true
+		}
+	}
+	for _, s := range a.saved {
+		if !live[s.When.UnixMilli()] { // the part saved before the app was closed and opened again
+			out = append(out, s)
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].When.After(out[j].When) })
@@ -270,21 +304,29 @@ func (a *App) run() {
 			if len(a.loads) > 6*3600 {
 				a.loads = a.loads[3600:]
 			}
-			a.seen = time.Now()
 		} else if len(a.loads) > 0 && time.Since(a.loads[len(a.loads)-1].at) > 5*time.Minute {
 			a.loads = nil
 		}
-		// Leave when the window has been closed for a while and nothing is streaming.
-		idleFor := time.Since(a.seen)
-		if a.viewers > 0 {
-			a.seen = time.Now()
-		} else if idleFor > 2*time.Minute {
+		// Closing the window quits, even during a stream. If the window lost touch but is still there,
+		// the browser has put it to sleep, so carry on.
+		if a.viewers == 0 && time.Now().After(a.leave) && windowOpen() {
+			a.leave = time.Now().Add(4 * time.Second)
+		}
+		if a.viewers == 0 && time.Now().After(a.leave) {
 			a.mu.Unlock()
 			a.stop()
 			return
 		}
 		a.mu.Unlock()
 	}
+}
+
+// later moves a time to at least d from now.
+func later(t time.Time, d time.Duration) time.Time {
+	if n := time.Now().Add(d); n.After(t) {
+		return n
+	}
+	return t
 }
 
 func (a *App) stop() { a.once.Do(func() { close(a.quit) }) }
@@ -334,7 +376,10 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", "default-src 'self' 'unsafe-inline'; img-src data:")
 		w.Write(page)
-	case "GET /ping":
+	case "GET /ping": // the app was started again, so a window is on its way
+		a.mu.Lock()
+		a.leave = later(a.leave, 2*time.Minute)
+		a.mu.Unlock()
 		send(map[string]string{"app": appName})
 	case "GET /state":
 		send(a.state(r.URL.Query().Get("id")))
@@ -388,7 +433,9 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (a *App) view(n int) {
 	a.mu.Lock()
 	a.viewers += n
-	a.seen = time.Now()
+	if a.viewers == 0 { // closed, or only reloading: wait a moment to see
+		a.leave = time.Now().Add(4 * time.Second)
+	}
 	a.mu.Unlock()
 }
 
@@ -417,7 +464,7 @@ func main() {
 		showError("Another program is using the connection this app needs (port " + strconv.Itoa(port) + "). Restart your PC and try again.")
 		return
 	}
-	a := &App{parser: &Parser{}, seen: time.Now(), quit: make(chan struct{})}
+	a := &App{parser: &Parser{}, leave: time.Now().Add(2 * time.Minute), quit: make(chan struct{})}
 	a.load()
 	// The session before last is still in SteamVR's previous log.
 	for _, d := range steamDirs() {
@@ -434,12 +481,22 @@ func main() {
 	defer cancel()
 	a.poll()
 	go a.run()
-	go a.watchGPU(ctx)
+	gpuDone := make(chan struct{})
+	go func() { a.watchGPU(ctx); close(gpuDone) }()
 	srv := &http.Server{Handler: a, ReadHeaderTimeout: 10 * time.Second}
 	go srv.Serve(l)
 	if show && !openWindow(url) {
 		showError("Your browser couldn't be opened. Open this address yourself:\n" + url)
 	}
 	<-a.quit
+	a.poll()
+	a.mu.Lock()
+	a.keepFinished(true) // a stream that is still going would otherwise lose its PC readings
+	a.mu.Unlock()
+	cancel() // stop NVIDIA's tool too, rather than leave it running
+	select {
+	case <-gpuDone:
+	case <-time.After(2 * time.Second):
+	}
 	time.Sleep(200 * time.Millisecond)
 }

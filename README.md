@@ -97,6 +97,7 @@ The app's own Wi-Fi scans wait while a PC stream or a recording is running, so i
 An optional companion for the PC you stream from. The headset can see that the PC sent less video, but not why. This app reads SteamVR's own streaming log and shows whether the game, the graphics card, video compression, the Wi-Fi link or the headset was behind each rough patch, with what to try.
 
 - Open `wifi-congestion-pc.exe` before you play. It fills in while you stream, and also shows how busy the PC was. Graphics card readings need an NVIDIA card.
+- Leave its window open or minimised while you play. Closing the window quits the app, and it saves what it has recorded so far.
 - It keeps your last 30 sessions and compares each one with the session before.
 - **Open a log file** reads a `driver_vrlink.txt` from someone else. **Copy report** gives a summary that's safe to post.
 - It needs no installation or admin rights, changes no settings, and sends nothing anywhere. Windows may warn about an unknown publisher, because the app isn't signed.

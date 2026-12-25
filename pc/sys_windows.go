@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -16,6 +17,9 @@ var (
 	memStatus   = kernel32.NewProc("GlobalMemoryStatusEx")
 	shellExec   = shell32.NewProc("ShellExecuteW")
 	messageBox  = user32.NewProc("MessageBoxW")
+	enumWindows = user32.NewProc("EnumWindows")
+	windowText  = user32.NewProc("GetWindowTextW")
+	visible     = user32.NewProc("IsWindowVisible")
 )
 
 func wide(s string) uintptr {
@@ -105,6 +109,30 @@ func openWindow(url string) bool {
 		r, _, _ = shellExec.Call(0, wide("open"), wide(url), 0, 0, 1)
 	}
 	return r > 32
+}
+
+var (
+	windowFound bool
+	// Windows calls this for each window in turn, and stops when it returns 0.
+	eachWindow = syscall.NewCallback(func(h, _ uintptr) uintptr {
+		if v, _, _ := visible.Call(h); v == 0 {
+			return 1
+		}
+		var buf [256]uint16
+		windowText.Call(h, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+		if strings.Contains(syscall.UTF16ToString(buf[:]), appName) {
+			windowFound = true
+			return 0
+		}
+		return 1
+	})
+)
+
+// windowOpen says whether the app's window still exists, minimised or not. Only the main loop calls it.
+func windowOpen() bool {
+	windowFound = false
+	enumWindows.Call(eachWindow, 0)
+	return windowFound
 }
 
 func showError(text string) {
