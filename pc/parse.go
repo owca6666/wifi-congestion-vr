@@ -1,0 +1,534 @@
+package main
+
+import (
+	"math"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// SteamVR's streaming log says, every 15 seconds, how many frames went wrong and what was slow
+// at the time. It also notes each hiccup in the connection to the millisecond.
+
+type Window struct {
+	T      float64        `json:"t"`   // seconds from the start of the session, at the end of the window
+	Len    float64        `json:"len"` // seconds covered
+	Frames int            `json:"frames"`
+	Bad    int            `json:"bad"`
+	Out    map[string]int `json:"out"`
+	By     map[string]int `json:"by"` // bad frames per group of causes; one frame can count in several
+	Cause  string         `json:"cause"`
+	Also   string         `json:"also,omitempty"`
+	Start  bool           `json:"start,omitempty"`
+	PC     *Load          `json:"pc,omitempty"`
+}
+
+type Hiccup struct {
+	T    float64 `json:"t"`
+	Ms   float64 `json:"ms"`
+	Ping float64 `json:"ping"`
+	From float64 `json:"from"`
+	To   float64 `json:"to"`
+	Kind string  `json:"kind"` // "hiccup", "reset", "encoder" or "lost"
+	PC   *Load   `json:"pc,omitempty"`
+}
+
+type Session struct {
+	When     time.Time `json:"when"`
+	Secs     float64   `json:"secs"`
+	Live     bool      `json:"live"`
+	Version  string    `json:"version"`
+	GPU      string    `json:"gpu"`
+	Hz       float64   `json:"hz"`
+	Bitrate  float64   `json:"bitrate"`
+	Auto     int       `json:"auto"` // 1 automatic, 0 fixed, -1 not known
+	Ping     float64   `json:"ping"`
+	Links    int       `json:"links"` // networks SteamVR opened for the stream
+	Frames   int       `json:"frames"`
+	Bad      int       `json:"bad"`
+	Windows  []Window  `json:"windows"`
+	Hiccups  []Hiccup  `json:"hiccups"`
+	Loads    []Load    `json:"loads,omitempty"`
+	Verdict  string    `json:"verdict"`
+	Advice   []Advice  `json:"advice"`
+	Causes   []Share   `json:"causes"`
+	Felt     int       `json:"felt"`
+	Previous *Brief    `json:"previous,omitempty"`
+}
+
+type Share struct {
+	Cause string `json:"cause"`
+	N     int    `json:"n"`
+}
+
+type Advice struct {
+	Title string `json:"title"`
+	How   string `json:"how"`
+}
+
+type Brief struct {
+	When    time.Time `json:"when"`
+	Secs    float64   `json:"secs"`
+	BadPct  float64   `json:"badPct"`
+	Per10   float64   `json:"per10"`
+	Bitrate float64   `json:"bitrate"`
+	Cause   string    `json:"cause"`
+}
+
+// Load is what the PC was doing at one moment. Missing readings are -1.
+type Load struct {
+	T       float64 `json:"t"`
+	CPU     float64 `json:"cpu"`
+	RAM     float64 `json:"ram"`
+	GPU     float64 `json:"gpu"`
+	VRAM    float64 `json:"vram"`
+	GPUTemp float64 `json:"gpuTemp"`
+	at      time.Time
+}
+
+var (
+	lineRe    = regexp.MustCompile(`^\w{3} (\w{3} +\d{1,2} \d{4} \d\d:\d\d:\d\d\.\d+) \[\w+\] - (?:vrlink: )?(.*)$`)
+	countRe   = regexp.MustCompile(`([A-Z][A-Za-z]+) (\d+)`)
+	windowRe  = regexp.MustCompile(`^\[ProblemAttribution\] (\d+) frames(?:, outcomes:(.*))?`)
+	withRe    = regexp.MustCompile(`^\[ProblemAttribution\]\s+([A-Z][A-Za-z]+) \(\d+\) with:(.*)`)
+	badLinkRe = regexp.MustCompile(`^Bad link event: d=([\d.]+) ms ([\d.]+) mbit/s -> ([\d.]+) mbit/s, ping ([\d.]+) ms, holdoff \d+(?:, auto (\d))?`)
+	bwRe      = regexp.MustCompile(`^Link BW: Est ([\d.]+) Mbit/s(?: \(auto: (\d)\))?`)
+	perfRe    = regexp.MustCompile(`^\[Perf warning\] ([\d.]+)ms - (.*)`)
+	startRe   = regexp.MustCompile(`^vrserver (\S+) startup`)
+	gpuRe     = regexp.MustCompile(`^Using adapter (.+?) \(vendor`)
+	hzRe      = regexp.MustCompile(`Display Frequency: ([\d.]+)`)
+	bindRe    = regexp.MustCompile(`AddAndInitLinkTransfer (\S+) \(BIND\)`)
+)
+
+// Outcomes that mean a frame was late or never seen. Mispredicted repeats the late ones, and
+// DegateSkipped frames were left out on purpose.
+var badOutcomes = map[string]bool{"NotEncoded": true, "NotReceived": true, "NotDecoded": true, "NotDisplayed": true, "DisplayedLate": true}
+
+// Which part of the chain each of SteamVR's labels belongs to. The names are SteamVR's; the grouping
+// is our reading of them. Labels that often show up without harm (WgpGap, ClientRxLoss and
+// so on) are left out, so a frame with nothing else is counted as unclear.
+var groups = map[string]string{
+	"AppSlow": "game", "RenderGpuSlow": "gpu",
+	"PreEncodeSlow": "encode", "EncodeSlow": "encode", "SendSlow": "encode",
+	"NetworkSlow": "wifi", "RetransmitRequested": "wifi", "Holdoff": "wifi", "PingSpike": "wifi",
+	"PreDecodeSlow": "headset", "DecodeSlow": "headset",
+}
+var order = []string{"wifi", "game", "gpu", "encode", "headset", "unclear"}
+
+func counts(s string) map[string]int {
+	m := map[string]int{}
+	for _, x := range countRe.FindAllStringSubmatch(s, -1) {
+		n, _ := strconv.Atoi(x[2])
+		m[x[1]] = n
+	}
+	return m
+}
+
+func num(s string) float64 { f, _ := strconv.ParseFloat(s, 64); return f }
+
+func round1(f float64) float64 { return math.Round(f*10) / 10 }
+
+// Parser takes the log line by line, so a growing file can be followed.
+type Parser struct {
+	Sessions []*Session
+	cur      *Session
+	version  string
+	gpu      string
+	hz       float64
+	links    map[string]bool
+	throttle float64
+	throtAt  time.Time
+	pings    []float64
+	ended    time.Time
+	last     time.Time
+}
+
+func (p *Parser) Line(line string) {
+	m := lineRe.FindStringSubmatch(strings.TrimRight(line, "\r\n"))
+	if m == nil {
+		return
+	}
+	at, err := time.ParseInLocation("Jan _2 2006 15:04:05.999999", m[1], time.Local)
+	if err != nil {
+		return
+	}
+	msg := m[2]
+	p.last = at
+
+	switch {
+	case strings.HasPrefix(msg, "vrserver "):
+		if x := startRe.FindStringSubmatch(msg); x != nil {
+			p.end(at)
+			p.version, p.links = x[1], map[string]bool{}
+		}
+		return
+	case strings.HasPrefix(msg, "Using adapter"):
+		if x := gpuRe.FindStringSubmatch(msg); x != nil {
+			p.gpu = x[1]
+		}
+		return
+	case strings.Contains(msg, "Display Frequency:"):
+		if x := hzRe.FindStringSubmatch(msg); x != nil {
+			p.hz = num(x[1])
+		}
+		return
+	case strings.Contains(msg, "(BIND)"):
+		if x := bindRe.FindStringSubmatch(msg); x != nil {
+			if p.links == nil {
+				p.links = map[string]bool{}
+			}
+			p.links[x[1]] = true
+		}
+		return
+	case strings.HasPrefix(msg, "Connection active"):
+		// A quick reconnect is a dropout in the same session, not a new one.
+		if n := len(p.Sessions); p.cur == nil && n > 0 && !p.ended.IsZero() && at.Sub(p.ended) < 60*time.Second {
+			p.cur = p.Sessions[n-1]
+			p.cur.Live = true
+			gap := at.Sub(p.ended).Seconds()
+			p.add(p.ended, Hiccup{Ms: gap * 1000, Kind: "lost"})
+		} else {
+			p.end(at)
+			p.cur = &Session{When: at, Live: true, Version: p.version, GPU: p.gpu, Hz: math.Round(p.hz), Auto: -1}
+			p.pings = nil
+			p.Sessions = append(p.Sessions, p.cur)
+		}
+		return
+	}
+
+	s := p.cur
+	if s == nil {
+		return
+	}
+	s.Secs = at.Sub(s.When).Seconds()
+	s.Links = len(p.links)
+	if s.Hz == 0 {
+		s.Hz = math.Round(p.hz)
+	}
+	if s.GPU == "" {
+		s.GPU = p.gpu
+	}
+
+	switch {
+	case strings.HasPrefix(msg, "Connection inactive at"):
+		p.end(at)
+	case strings.HasPrefix(msg, "THROTTLE EVENT:"):
+		p.throttle, p.throtAt = num(strings.TrimSpace(msg[15:]))/1000, at
+		// Older notes come with a "Bad link event" just after. Keep long ones even without it.
+		if p.throttle >= 100 {
+			p.add(at, Hiccup{Ms: p.throttle, Kind: "hiccup"})
+		}
+	case strings.HasPrefix(msg, "Bad link event:"):
+		if x := badLinkRe.FindStringSubmatch(msg); x != nil {
+			ms := num(x[1])
+			if at.Sub(p.throtAt) < 300*time.Millisecond {
+				ms = math.Max(ms, p.throttle)
+			}
+			if x[5] != "" {
+				s.Auto = int(num(x[5]))
+			}
+			s.Bitrate = num(x[3])
+			p.pings = append(p.pings, num(x[4]))
+			p.add(at, Hiccup{Ms: ms, From: num(x[2]), To: num(x[3]), Ping: num(x[4]), Kind: "hiccup"})
+		}
+	case strings.HasPrefix(msg, "Link BW: Est"):
+		if x := bwRe.FindStringSubmatch(msg); x != nil {
+			s.Bitrate = num(x[1])
+			if x[2] != "" {
+				s.Auto = int(num(x[2]))
+			}
+		}
+	case strings.HasPrefix(msg, "Reset video stream because"):
+		p.add(at, Hiccup{Kind: "reset"})
+	case strings.HasPrefix(msg, "[Perf warning]"):
+		if x := perfRe.FindStringSubmatch(msg); x != nil && num(x[1]) >= 15 {
+			p.add(at, Hiccup{Ms: num(x[1]), Kind: "encoder"})
+		}
+	case strings.HasPrefix(msg, "[ProblemAttribution]"):
+		p.attribution(at, msg)
+	}
+	if len(p.pings) > 0 {
+		q := append([]float64(nil), p.pings...)
+		sort.Float64s(q)
+		s.Ping = q[len(q)/2]
+	}
+}
+
+func (p *Parser) attribution(at time.Time, msg string) {
+	s := p.cur
+	t := at.Sub(s.When).Seconds()
+	if x := windowRe.FindStringSubmatch(msg); x != nil {
+		n := int(num(x[1]))
+		if n == 0 {
+			return
+		}
+		out, bad := counts(x[2]), 0
+		for k, v := range out {
+			if badOutcomes[k] {
+				bad += v
+			}
+		}
+		length := 15.0
+		if len(s.Windows) > 0 {
+			length = math.Min(30, t-s.Windows[len(s.Windows)-1].T)
+		} else if t < length {
+			length = t
+		}
+		s.Windows = append(s.Windows, Window{T: round1(t), Len: round1(length), Frames: n, Bad: bad, Out: out,
+			By: map[string]int{}, Start: len(s.Windows) == 0})
+		return
+	}
+	x := withRe.FindStringSubmatch(msg)
+	if x == nil || !badOutcomes[x[1]] || len(s.Windows) == 0 {
+		return
+	}
+	w := &s.Windows[len(s.Windows)-1]
+	if math.Abs(w.T-t) > 1 {
+		return
+	}
+	// One frame can carry several labels of the same group, so take the largest rather than the sum.
+	best := map[string]int{}
+	for k, v := range counts(x[2]) {
+		if g, ok := groups[k]; ok {
+			best[g] = max(best[g], v)
+		}
+	}
+	explained := 0
+	for g, v := range best {
+		w.By[g] += v
+		explained += v
+	}
+	if left := w.Out[x[1]] - explained; left > 0 {
+		w.By["unclear"] += left
+	}
+	w.Cause, w.Also = top(w.By)
+}
+
+// top names the main cause, and a second one when it is nearly as common.
+func top(by map[string]int) (string, string) {
+	var first, second string
+	for _, g := range order {
+		if by[g] > 0 && (first == "" || by[g] > by[first]) {
+			first = g
+		}
+	}
+	for _, g := range order {
+		if g != first && g != "unclear" && by[g] > 0 && (second == "" || by[g] > by[second]) {
+			second = g
+		}
+	}
+	if second != "" && float64(by[second]) < 0.7*float64(by[first]) {
+		second = ""
+	}
+	return first, second
+}
+
+func (p *Parser) add(at time.Time, h Hiccup) {
+	h.T = math.Round(at.Sub(p.cur.When).Seconds()*1000) / 1000
+	h.Ms = round1(h.Ms)
+	p.cur.Hiccups = append(p.cur.Hiccups, h)
+}
+
+func (p *Parser) end(at time.Time) {
+	if s := p.cur; s != nil {
+		s.Live = false
+		s.Secs = at.Sub(s.When).Seconds()
+		p.ended = at
+		p.cur = nil
+	}
+}
+
+// finish works out totals and advice. It returns a copy, so the parser can go on reading.
+func finish(in *Session, loads []Load) *Session {
+	s := *in
+	s.Windows = append([]Window{}, in.Windows...)
+	s.Hiccups = nil
+	for _, h := range in.Hiccups {
+		// Setting up and taking down the stream always looks rough. Nobody is playing then.
+		if h.Kind != "lost" && (h.T < 5 || (!s.Live && h.T > s.Secs-5)) {
+			continue
+		}
+		s.Hiccups = append(s.Hiccups, h)
+	}
+	s.Loads = nil
+	for _, l := range loads {
+		if t := l.at.Sub(s.When).Seconds(); t >= 0 && t <= s.Secs {
+			l.T = round1(t)
+			s.Loads = append(s.Loads, l)
+		}
+	}
+	near := func(from, to float64) *Load {
+		w := Load{CPU: -1, RAM: -1, GPU: -1, VRAM: -1, GPUTemp: -1, T: from}
+		found := false
+		for _, l := range s.Loads {
+			if l.T >= from && l.T <= to {
+				found = true
+				w.CPU, w.RAM, w.GPU = math.Max(w.CPU, l.CPU), math.Max(w.RAM, l.RAM), math.Max(w.GPU, l.GPU)
+				w.VRAM, w.GPUTemp = math.Max(w.VRAM, l.VRAM), math.Max(w.GPUTemp, l.GPUTemp)
+			}
+		}
+		if !found {
+			return nil
+		}
+		return &w
+	}
+	total := map[string]int{}
+	s.Frames, s.Bad = 0, 0
+	for i := range s.Windows {
+		w := &s.Windows[i]
+		w.PC = near(w.T-w.Len, w.T)
+		if w.Start {
+			continue
+		}
+		s.Frames += w.Frames
+		s.Bad += w.Bad
+		for g, n := range w.By {
+			total[g] += n
+		}
+	}
+	for i := range s.Hiccups {
+		h := &s.Hiccups[i]
+		h.PC = near(h.T-2, h.T+2)
+		if h.Ms >= feltMs(s.Hz) || h.Kind == "lost" || h.Kind == "reset" {
+			s.Felt++
+		}
+	}
+	s.Causes = []Share{}
+	for _, g := range order {
+		if total[g] > 0 {
+			s.Causes = append(s.Causes, Share{g, total[g]})
+		}
+	}
+	sort.SliceStable(s.Causes, func(i, j int) bool { return s.Causes[i].N > s.Causes[j].N })
+	if s.Hiccups == nil {
+		s.Hiccups = []Hiccup{}
+	}
+	judge(&s)
+	return &s
+}
+
+// A pause of about three frames is where most people start to notice.
+func feltMs(hz float64) float64 {
+	if hz < 60 {
+		hz = 90
+	}
+	return 3000 / hz
+}
+
+func badPct(s *Session) float64 {
+	if s.Frames == 0 {
+		return 0
+	}
+	return 100 * float64(s.Bad) / float64(s.Frames)
+}
+
+func per10(s *Session) float64 {
+	if s.Secs < 1 {
+		return 0
+	}
+	return float64(s.Felt) / (s.Secs / 600)
+}
+
+func judge(s *Session) {
+	pct, rate := badPct(s), per10(s)
+	switch {
+	case s.Frames == 0:
+		s.Verdict = "waiting"
+	case pct < 0.5 && rate < 5:
+		s.Verdict = "smooth"
+	case pct < 1.5 && rate < 15:
+		s.Verdict = "minor"
+	case pct < 4 && rate < 40:
+		s.Verdict = "noticeable"
+	default:
+		s.Verdict = "rough"
+	}
+	s.Advice = []Advice{}
+	if s.Frames == 0 {
+		return
+	}
+	add := func(t, h string) {
+		if len(s.Advice) < 3 {
+			s.Advice = append(s.Advice, Advice{t, h})
+		}
+	}
+	n := map[string]int{}
+	for _, c := range s.Causes {
+		n[c.Cause] = c.N
+	}
+	most := func(g string) bool { return n[g] >= 5 && float64(n[g]) >= 0.25*float64(s.Bad) }
+	network := 0
+	for _, h := range s.Hiccups {
+		if h.Kind == "hiccup" || h.Kind == "lost" {
+			network++
+		}
+	}
+	wifi := most("wifi") || float64(network) >= math.Max(3, s.Secs/60)
+	busy := func(get func(Load) float64, limit float64) bool { // was the PC short of this while the game ran late?
+		hits, seen := 0, 0
+		for _, w := range s.Windows {
+			if w.Start || w.PC == nil || (w.By["game"] == 0 && w.By["gpu"] == 0) {
+				continue
+			}
+			seen++
+			if get(*w.PC) >= limit {
+				hits++
+			}
+		}
+		return seen > 0 && hits*2 >= seen
+	}
+	// Most common cause first.
+	advise := map[string]func(){
+		"game": func() {
+			if most("gpu") || most("game") {
+				switch {
+				case busy(func(l Load) float64 { return l.VRAM }, 95):
+					add("Your graphics card's memory is full", "Lower texture quality in the game, or close other programs that use the graphics card.")
+				case most("gpu") || busy(func(l Load) float64 { return l.GPU }, 97):
+					add("Your graphics card can't keep up", "Lower the game's graphics settings, the SteamVR resolution, or the refresh rate.")
+				case busy(func(l Load) float64 { return l.CPU }, 90):
+					add("Your processor is very busy", "Close other programs while you play, and lower settings such as crowd size or physics.")
+				case busy(func(l Load) float64 { return l.RAM }, 92):
+					add("Your PC is short of memory", "Close other programs, especially browsers, before you play.")
+				default:
+					add("The game sometimes ran late", "Often just loading. If it happens while you play, lower the refresh rate or the game's settings.")
+				}
+			}
+		},
+		"wifi": func() {
+			if wifi {
+				if s.Auto == 0 && s.Bitrate >= 150 {
+					add("Try a lower bitrate", "It's fixed at "+strconv.Itoa(int(s.Bitrate))+" Mbit/s and doesn't drop when the connection struggles. Try "+strconv.Itoa(int(math.Round(s.Bitrate*0.6/10)*10))+", or automatic if you have that option.")
+				} else {
+					add("The Wi-Fi link had hiccups", "Put the adapter in the open where it can see the headset, and try another PC channel.")
+				}
+				if s.Links > 1 {
+					add("Try with the headset's home Wi-Fi off", "SteamVR opened more than one network for this stream, and video may go over both. Play once without home Wi-Fi and compare.")
+				}
+			}
+		},
+		"headset": func() {
+			if most("headset") {
+				add("The headset was slow to unpack the video", "A lower bitrate usually helps. Closing other apps on the headset can too.")
+			}
+		},
+		"encode": func() {
+			if most("encode") {
+				add("Your PC was slow to compress the video", "Close anything else that records or streams the screen, such as OBS or instant replay.")
+			}
+		},
+	}
+	done := map[string]bool{}
+	for _, c := range append(append([]Share{}, s.Causes...), Share{Cause: "wifi"}) {
+		g := c.Cause
+		if g == "gpu" {
+			g = "game"
+		}
+		if f := advise[g]; f != nil && !done[g] {
+			done[g] = true
+			f()
+		}
+	}
+}

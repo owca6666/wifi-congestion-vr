@@ -16,7 +16,8 @@ DESKTOP="$HOME/.local/share/applications/$APP.desktop"
 CHROMIUM=org.chromium.Chromium
 
 # Double-clicked without a terminal: open one so the progress is visible.
-if [ ! -t 1 ] && [ -z "${WCV_TERM:-}" ] && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v konsole >/dev/null; then
+# WCV_UPDATE is set by the Update now button: replace the files and nothing else.
+if [ ! -t 1 ] && [ -z "${WCV_TERM:-}${WCV_UPDATE:-}" ] && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v konsole >/dev/null; then
   WCV_TERM=1 exec konsole -e bash "$(readlink -f "$0")" "$@"
 fi
 finish() { [ -n "${WCV_TERM:-}" ] && read -rp "Press Enter to close." _; exit "$1"; }
@@ -40,6 +41,7 @@ case "$OS" in
   "steamos 0."[0-4]|"steamos 0."[0-4].*) say "Warning: this headset runs SteamOS ${OS#* }. VR in the browser needs 0.5 or newer, so update in Settings > System." ;;
 esac
 
+if [ -z "${WCV_UPDATE:-}" ]; then
 major() { flatpak info $CHROMIUM 2>/dev/null | sed -n 's/^ *Version: *\([0-9]*\).*/\1/p' | head -1; }
 V=$(major)
 if [ -z "$V" ]; then
@@ -59,6 +61,8 @@ if [ "${V:-0}" -lt 157 ]; then
 fi
 
 OLD=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$DIR/server.py" 2>/dev/null)
+fi
+
 mkdir -p "$DIR" "$(dirname "$DESKTOP")" || fail "can't write to $DIR."
 H
 for f in server.py index.html; do printf "cat > \"\$DIR/$f\" <<'__WCV_END__' || fail \"can't write to \$DIR.\"\n" >> $O; cat src/$f >> $O; echo __WCV_END__ >> $O; done
@@ -84,6 +88,8 @@ Terminal=false
 Categories=Utility;Network;
 __WCV_END__
 chmod +x "$DESKTOP"
+
+if [ -n "${WCV_UPDATE:-}" ]; then echo "Updated to $(python3 "$DIR/server.py" --version)"; finish 0; fi
 
 say "Checking the Wi-Fi scanner (up to 45 seconds)..."
 if ! python3 "$DIR/server.py" --check; then

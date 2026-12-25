@@ -42,6 +42,11 @@ one("decoder and heat", "hot", put(HOT=4), ["stuck"])
 one("overloaded", "hot", put(CPU=99, PC=60))
 one("lost in the air", "loss", put(), ["abort", "retry"], sure=True)
 one("PC sent less", "pc", put(PC=20), sure=True)
+rows = rec()
+for i in range(200, 204):
+    rows[i][s.PC] = 20
+m = s.analyse(rows, [[198.0, "retry"]], True)["moments"]
+ck("PC held back after a hiccup", len(m) == 1 and (m[0]["cause"], m[0]["sure"]) == ("loss", False), m)
 one("same without the log", "unknown", put(PC=20), log=False)
 one("freeze only", "unknown", put(GAP=220))
 ck("smooth", not s.analyse(rec(), [[50, "retry"], [90, "late"]], True)["moments"])
@@ -61,6 +66,21 @@ t = time.time()
 s.analyse(rows, [[i * 3.0, "retry"] for i in range(3000)] + [[i * 40.0, "abort"] for i in range(200)], True)
 ck("three hours is quick enough", time.time() - t < 3, time.time() - t)
 
+rows = rec()
+ck("video sent once", s.analyse(rows, [], True)["double"] is False)
+for x in rows:
+    x[s.HOME] = 130
+ck("video sent twice", s.analyse(rows, [], True)["double"] is True)
+rows = rec()
+for x in rows[100:180]:
+    x[s.HOME] = 200
+ck("one download is not video sent twice", s.analyse(rows, [], True)["double"] is False)
+rows = rec()
+rows[200][s.PC] = 20
+res = s.analyse(rows, [[201, "abort"]], True)
+txt = s.report_text(dict(res, on=False, when=1.8e9, events=True, log=True, secs=400), {"freq": 6135, "channel": 37, "width": 160, "bssid": "aa:bb"})
+ck("report", "Stutters: 1" in txt and "Video lost" in txt and "channel 37" in txt and "aa:bb" not in txt, txt)
+ck("summary", s.summary(res, 1, 37)["causes"] == {"loss": 1} and s.summary(res, 1, 37)["stream"] >= 399)
 d = tempfile.mkdtemp()
 path = os.path.join(d, "vrlink.txt")
 s.LOG_FILES = (path,)

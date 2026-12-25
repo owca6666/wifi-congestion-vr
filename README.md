@@ -17,7 +17,7 @@ See the Wi-Fi around you in VR, map it across your room, and find out why your P
 | **Map** | Your signal and latency across the room, with the best spot to play marked |
 | **Compare** | Before and after you move your router or change its channel |
 | **Stream** | Whether other networks share your PC adapter's channel, and a quieter one to try |
-| **Diagnose** | The most likely cause of each stutter while streaming from your PC |
+| **Diagnose** | The most likely cause of each stutter while streaming from your PC, with an optional [Windows app](#windows-app) for the PC's side |
 
 ## Install
 
@@ -31,7 +31,7 @@ Then open **Wi-Fi Congestion VR** from the application menu and press **Enter VR
 
 The installer adds or updates Chromium (157 or newer) from Flathub if needed, installs the app into your home folder, and tries to add it to your Steam library. It doesn't use sudo.
 
-**To update,** close the app and run the same command again. The version you're running is shown at the bottom right of the menu.
+**To update,** turn on the update check under **More** and press **Update now** when a new version is out, or close the app and run the same command again. The version you're running is shown at the bottom right of the menu.
 
 **To remove it:**
 
@@ -85,10 +85,21 @@ Press **Start recording**, stream from your PC and leave the app open in the bac
 | The headset was downloading something | Updates or downloads running on the headset |
 | The headset's video decoder got stuck | A problem on the headset itself |
 | The headset was hot or overloaded | Heat, or other apps running |
-| Video data was lost on the way | Brief interference, even with good signal |
-| The PC sent less video | A loading screen, the game or the graphics card |
+| A Wi-Fi hiccup, with good signal | Brief interference |
+| The PC sent less video | A loading screen, the game, or the PC holding back after a Wi-Fi hiccup. The Windows app can tell these apart |
+
+Change one thing, record again and press **Compare** to see if it helped. **Save report** puts a text file in Downloads that's safe to post: it has no network names, addresses or serial numbers. The recorder also warns you if video seems to be sent over the adapter and home Wi-Fi at the same time.
 
 The app's own Wi-Fi scans wait while a PC stream or a recording is running, so it stays out of the way.
+
+## Windows app
+
+An optional companion for the PC you stream from. The headset can see that the PC sent less video, but not why. This app reads SteamVR's own streaming log and shows whether the game, the graphics card, video compression, the Wi-Fi link or the headset was behind each rough patch, with what to try.
+
+- Open `wifi-congestion-pc.exe` before you play. It fills in while you stream, and also shows how busy the PC was. Graphics card readings need an NVIDIA card.
+- It keeps your last 30 sessions and compares each one with the session before.
+- **Open a log file** reads a `driver_vrlink.txt` from someone else. **Copy report** gives a summary that's safe to post.
+- It needs no installation or admin rights, changes no settings, and sends nothing anywhere. Windows may warn about an unknown publisher, because the app isn't signed.
 
 ## The menu
 
@@ -104,14 +115,15 @@ The app's own Wi-Fi scans wait while a PC stream or a recording is running, so i
 - The headset can't tell where a signal comes from. A network's position shows its channel, not where the router is.
 - Congestion scores are estimates from channel overlap, signal strength and reported load. "Airtime in use" is a real reading, but not every router reports it.
 - Latency is the time to your router and back. It doesn't cover your internet connection or the direct link to a PC adapter. The headset's Wi-Fi power saving can add a few milliseconds.
-- The stutter recorder works from the headset's side: its streaming log, plus signal, channel use and load. It gives the most likely cause, not proof. It can tell that the PC sent less video, but not why.
+- The stutter recorder works from the headset's side: its streaming log, plus signal, channel use and load. It gives the most likely cause, not proof. It can tell that the PC sent less video, but not why. The Windows app can.
+- The Windows app groups SteamVR's own labels into causes. Valve doesn't document them, so the grouping is our best reading, and a SteamVR update could change the log.
 - Wi-Fi scans can interrupt streaming from a PC. The app's own scans wait while a stream or recording is running, or the room map is open. SteamOS also scans on its own, and the app can't stop that.
 
 ## Privacy
 
 The scanner listens on `localhost` only, and your Wi-Fi data never leaves the headset. The latency test only contacts your own router. Saved maps, your last recording and your settings are stored on the headset, and uninstalling removes them. They don't contain network names. From the headset's streaming log, the recorder keeps only the time and type of each fault.
 
-The update check is off unless you turn it on. It downloads one version number from GitHub when the app opens.
+The update check is off unless you turn it on. It downloads one version number from GitHub when the app opens. **Update now** downloads the new version from there.
 
 ## Troubleshooting
 
@@ -127,6 +139,7 @@ The update check is off unless you turn it on. It downloads one version number f
 | `src/server.py` | Scanner (`nmcli`, `iw` and `ping`) and local web server, Python standard library only |
 | `src/index.html` | The VR scene, plain WebGL 2 and WebXR |
 | `build.sh` | Packs `src/` into `install-wifi-congestion-vr.sh`. Run it after every change |
+| `pc/` | The Windows app, in Go with only the standard library. `build-pc.sh` builds it |
 | `test/` | Simulated `nmcli`, `iw`, `ip`, `ping` and `flatpak`, a page test with a simulated headset, and a test of the stutter diagnosis |
 
 Open `src/index.html` directly in a browser for a preview with example data.

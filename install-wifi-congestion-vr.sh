@@ -10,7 +10,8 @@ DESKTOP="$HOME/.local/share/applications/$APP.desktop"
 CHROMIUM=org.chromium.Chromium
 
 # Double-clicked without a terminal: open one so the progress is visible.
-if [ ! -t 1 ] && [ -z "${WCV_TERM:-}" ] && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v konsole >/dev/null; then
+# WCV_UPDATE is set by the Update now button: replace the files and nothing else.
+if [ ! -t 1 ] && [ -z "${WCV_TERM:-}${WCV_UPDATE:-}" ] && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v konsole >/dev/null; then
   WCV_TERM=1 exec konsole -e bash "$(readlink -f "$0")" "$@"
 fi
 finish() { [ -n "${WCV_TERM:-}" ] && read -rp "Press Enter to close." _; exit "$1"; }
@@ -34,6 +35,7 @@ case "$OS" in
   "steamos 0."[0-4]|"steamos 0."[0-4].*) say "Warning: this headset runs SteamOS ${OS#* }. VR in the browser needs 0.5 or newer, so update in Settings > System." ;;
 esac
 
+if [ -z "${WCV_UPDATE:-}" ]; then
 major() { flatpak info $CHROMIUM 2>/dev/null | sed -n 's/^ *Version: *\([0-9]*\).*/\1/p' | head -1; }
 V=$(major)
 if [ -z "$V" ]; then
@@ -53,22 +55,26 @@ if [ "${V:-0}" -lt 157 ]; then
 fi
 
 OLD=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$DIR/server.py" 2>/dev/null)
+fi
+
 mkdir -p "$DIR" "$(dirname "$DESKTOP")" || fail "can't write to $DIR."
 cat > "$DIR/server.py" <<'__WCV_END__' || fail "can't write to $DIR."
 #!/usr/bin/env python3
 """Wi-Fi Congestion VR: reads nearby Wi-Fi with nmcli/iw and serves the VR page.
 
 Listens on this device only. Wi-Fi data never leaves it. The only internet request is the
-optional update check, which downloads a version number from GitHub.
+optional update check, which downloads a version number from GitHub, and the update itself
+if you press Update now.
 """
-import argparse, bisect, glob, json, os, re, shutil, socket, statistics, subprocess, sys, threading, time, urllib.request
+import argparse, bisect, glob, json, os, re, shutil, socket, statistics, subprocess, sys, tempfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.6.1"
+VERSION = "1.7"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
 VERSION_URL = "https://raw.githubusercontent.com/owca6666/wifi-congestion-vr/main/VERSION"
+INSTALLER_URL = "https://raw.githubusercontent.com/owca6666/wifi-congestion-vr/main/install-wifi-congestion-vr.sh"
 REC_LIMIT = 3 * 3600  # a forgotten recording stops by itself
 CHROMIUM = "org.chromium.Chromium"
 SCAN_EVERY = 30      # seconds between scans
@@ -315,6 +321,7 @@ class Updates:
     def __init__(self):
         self.on = bool(load_json("settings.json", {}).get("updates"))
         self.latest = self.error = None
+        self.state, self.problem = None, None     # of an update started with Update now
         if self.on:
             self.check()
 
@@ -342,7 +349,43 @@ class Updates:
             return [int(x) for x in v.split(".")]
         new = self.on and self.latest and key(self.latest) > key(VERSION)
         return {"on": self.on, "new": self.latest if new else None, "checked": self.latest is not None,
-                "failed": self.error is not None}
+                "failed": self.error is not None, "state": self.state, "problem": self.problem}
+
+    def install(self):
+        if self.state in ("working", "done"):
+            return
+        self.state, self.problem = "working", None
+        threading.Thread(target=self._install, daemon=True).start()
+
+    def _install(self):
+        path = None
+        try:
+            with urllib.request.urlopen(INSTALLER_URL, timeout=30) as r:
+                data = r.read(4_000_000)
+            text = data.decode("utf-8")
+            found = re.search(r'^VERSION = "([\d.]+)"$', text, re.M)
+            if not text.startswith("#!/bin/bash") or not text.rstrip().endswith("finish 0") or not found:
+                raise ValueError("the download was incomplete")
+            newer = [int(x) for x in found.group(1).split(".")] > [int(x) for x in VERSION.split(".")]
+            if not newer:
+                raise ValueError("there is no newer version yet")
+            fd, path = tempfile.mkstemp(suffix=".sh")
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            env = {k: v for k, v in os.environ.items() if k not in ("LD_PRELOAD", "LD_LIBRARY_PATH")}
+            env["WCV_UPDATE"] = "1"
+            for cmd in (["bash", "-n", path], ["bash", path]):
+                p = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+                if p.returncode:
+                    raise ValueError("the installer stopped early")
+            self.latest, self.state = found.group(1), "done"
+        except Exception as e:
+            print("Update failed:", e, flush=True)
+            self.state = "failed"
+            self.problem = str(e) if isinstance(e, ValueError) else "GitHub couldn't be reached"
+        finally:
+            if path:
+                os.unlink(path)
 
 
 # The headset's own streaming log. First match wins.
@@ -469,7 +512,8 @@ def judge(e, norm, log, scan_share):
     if lost:
         return "loss", True
     if log and e["speed"] is not None and e["speed"] < 60:
-        return "pc", True
+        # After a hiccup the PC holds frames back for a moment, so less video can still mean Wi-Fi trouble.
+        return ("loss", False) if e.get("before") else ("pc", True)
     return "unknown", False
 
 
@@ -527,6 +571,7 @@ def analyse(rows, faults=(), log=False):
                      home=worst(HOME, max) if src == PC else None, hot=bool(hot and hot > (norm["hot"] or 0)),
                      gap=max((rows[k][GAP] for k in range(i, j + 1) if froze(k)), default=None))
             known = {k: e[k] if norm[k] is None and k in ("sig", "others", "cpu") else norm[k] for k in norm}
+            e["before"] = sum(b.get(k, 0) for b in by_row[max(0, i - 4):i] for k in ("abort", "retry", "dropped", "late"))
             cause, sure = judge(e, known, log, scan_share)
             moments.append({"t": part[0][T], "secs": secs, "cause": cause, "sure": bool(sure), "seen": bool(seen or e["gap"]), "e": e})
         i = j + 1
@@ -541,7 +586,70 @@ def analyse(rows, faults=(), log=False):
     repaired = sum(1 for t, k in faults if k == "retry" and not in_moment(t)) if len(moments) < 500 else 0
     return {"source": "pc" if src == PC else "home", "typical": round(norm["speed"]) if active else None,
             "norm": {k: None if v is None else round(v, 1) for k, v in norm.items()},
+            "stream": len(active), "double": seems_double(active) if src == PC else False,
             "total": len(moments), "moments": moments[:200], "buckets": buckets, "repaired": repaired}
+
+
+def seems_double(active):
+    """Is home Wi-Fi carrying about as much as the PC link, for most of the stream?
+    SteamVR can send the video over both at once, which costs airtime."""
+    both = [r for r in active if r[PC] is not None and r[HOME] is not None]
+    busy = [r for r in both if r[HOME] >= 10 and r[HOME] >= 0.3 * r[PC]]
+    return len(both) >= 30 and len(busy) >= 0.6 * len(both)
+
+
+def summary(res, when, channel):
+    """The few numbers worth keeping from a recording, to compare it with later ones."""
+    causes = {}
+    for m in res["moments"]:
+        causes[m["cause"]] = causes.get(m["cause"], 0) + 1
+    return {"when": when, "stream": res.get("stream", 0), "typical": res["typical"], "total": res.get("total", 0),
+            "bad": sum(m["secs"] for m in res["moments"]), "causes": causes, "channel": channel}
+
+
+CAUSE_NAMES = {
+    "scan": "Headset scanning for Wi-Fi", "weak": "Signal dropped", "busy": "Other networks on the channel",
+    "download": "Headset downloading", "decoder": "Video decoder stuck", "hot": "Headset hot or overloaded",
+    "loss": "Video lost on the way", "pc": "PC sent less video", "unknown": "No clear cause"}
+
+
+def report_text(info, pc):
+    """A report that is safe to post: no network names, addresses or serial numbers."""
+    out = ["Wi-Fi Congestion VR %s stutter report" % VERSION]
+    try:
+        with open("/etc/os-release") as f:
+            rel = dict(l.rstrip("\n").split("=", 1) for l in f if "=" in l)
+        out.append("System: %s %s" % (rel.get("NAME", "?").strip('"'), rel.get("VERSION_ID", "?").strip('"')))
+    except OSError:
+        pass
+    when = info["when"] or 0
+    out.append("Recorded: %s, %d min %d s" % (time.strftime("%Y-%m-%d %H:%M", time.localtime(when)), info["secs"] // 60, info["secs"] % 60))
+    out.append("Stream: %s, %s for %d min" % ("PC adapter" if info["source"] == "pc" else "home Wi-Fi", "nothing seen" if info["typical"] is None else "usually %s Mbit/s" % info["typical"], info.get("stream", 0) // 60))
+    if pc and pc.get("freq"):
+        out.append("PC link: channel %d, %d MHz" % (pc["channel"], pc["width"]))
+    n = info.get("norm") or {}
+    out.append("Usual: signal %s dBm, link rate %s Mbit/s, others on channel %s%%, headset load %s%%" % tuple(
+        "?" if n.get(k) is None else round(n[k]) for k in ("sig", "rate", "others", "cpu")))
+    out.append("Streaming log: %s. Scan tracking: %s. Sent twice: %s" % (
+        "yes" if info["log"] else "no", "yes" if info["events"] else "no", "probably" if info.get("double") else "no sign"))
+    moments = info["moments"]
+    out += ["", "Stutters: %d" % info.get("total", 0)]
+    tally = {}
+    for m in moments:
+        tally[m["cause"]] = tally.get(m["cause"], 0) + 1
+    out += ["  %d x %s" % (c, CAUSE_NAMES[k]) for k, c in sorted(tally.items(), key=lambda x: -x[1])]
+    if moments:
+        out += ["", "Time      Lasted  Speed  Signal  Lost  Repaired  Decoder  Pause   Cause"]
+    for m in moments[:60]:
+        e = m["e"]
+        out.append("%s  %4d s  %4d%%  %6s  %4d  %8d  %7s  %6s  %s%s" % (
+            time.strftime("%H:%M:%S", time.localtime(when + m["t"])), m["secs"], e["speed"],
+            "?" if e["sig"] is None else round(e["sig"]), e["abort"] + e["dropped"], e["retry"],
+            "stuck" if e["stuck"] else "ok", "-" if not e["gap"] else "%d ms" % e["gap"], CAUSE_NAMES[m["cause"]],
+            "" if m["sure"] else " (possibly)"))
+    if len(moments) > 60:
+        out.append("... and %d more" % (info["total"] - 60))
+    return "\n".join(out) + "\n"
 
 
 def read_number(path):
@@ -566,12 +674,33 @@ class Recorder:
         self.thread = None
         self.cache = (None, None)
         self.watch, self.gap = None, None
+        self.channel = old.get("channel")
+        self.past = [p for p in load_json("history.json", []) if isinstance(p, dict) and p.get("when")]
+        if self.rows and all(p["when"] != self.when for p in self.past):
+            self._remember()
+
+    def _remember(self):
+        res = analyse(self.rows, self.faults, bool(self.log))
+        if res["typical"]:
+            self.past = [p for p in self.past if p["when"] != self.when]
+            self.past = sorted(self.past + [summary(res, self.when, self.channel)], key=lambda p: -p["when"])[:10]
+            save_json("history.json", self.past)
+
+    def report(self):
+        """Save the report where the person can find it, and say where."""
+        code, out, _ = run(["xdg-user-dir", "DOWNLOAD"])
+        folder = out.strip() if not code and os.path.isdir(out.strip()) else os.path.expanduser("~/Downloads")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "stutter-report-%s.txt" % time.strftime("%Y-%m-%d-%H%M", time.localtime(self.when)))
+        with open(path, "w") as f:
+            f.write(report_text(self.info(), dict(self.scanner.state.get("pc") or {}, **({"channel": self.channel} if self.channel else {}))))
+        return path
 
     def start(self):
         if self.on:
             return
         self.finish()
-        self.rows, self.faults, self.log = [], [], None
+        self.rows, self.faults, self.log, self.channel = [], [], None, None
         self.when, self.on, self.events = time.time(), True, False
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
@@ -683,6 +812,8 @@ class Recorder:
             if n % 10 == 0:     # the PC link may only appear once streaming starts
                 info = self.scanner.pc_link()
                 pc = info["iface"] if info else None
+                if info and info.get("freq"):
+                    self.channel = info["channel"]
                 try:
                     home = self.scanner.state["iface"] or self.scanner.interface()
                 except RuntimeError:
@@ -728,8 +859,9 @@ class Recorder:
         if proc:
             proc.terminate()
         if self.when == mine:
-            self.on = False
             self._save()
+            self._remember()
+            self.on = False
 
     def _note(self, log):
         self.faults += [[round(at - self.when, 1), kind] for at, kind in log.poll() if at >= self.when]
@@ -737,6 +869,7 @@ class Recorder:
 
     def _save(self):
         save_json("recording.json", {"when": self.when, "events": self.events, "log": self.log,
+                                     "channel": self.channel,
                                      "faults": self.faults, "rows": self.rows})
 
     def info(self):
@@ -745,7 +878,7 @@ class Recorder:
         if self.cache[0] != key:
             self.cache = (key, analyse(rows, faults, bool(self.log)))
         return dict(self.cache[1], on=self.on, when=self.when, events=self.events, log=bool(self.log),
-                    secs=round(rows[-1][0]) if rows else 0)
+                    channel=self.channel, past=[p for p in self.past if p["when"] != self.when], secs=round(rows[-1][0]) if rows else 0)
 
 
 class StreamWatch:
@@ -1007,6 +1140,14 @@ def make_handler(scanner, port):
                 scanner.paused = self.path == "/api/pause"
             elif self.path in ("/api/updates/on", "/api/updates/off"):
                 scanner.updates.set(self.path.endswith("on"))
+            elif self.path == "/api/updates/install":
+                scanner.updates.install()
+            elif self.path == "/api/rec/report":
+                try:
+                    return self.reply(200, {"path": scanner.recorder.report()})
+                except (OSError, TypeError, KeyError) as e:
+                    print("Report failed:", e, flush=True)
+                    return self.reply(500, {"error": "report"})
             elif self.path == "/api/rec/start":
                 scanner.recorder.start()
                 return self.reply(200, scanner.recorder.info())
@@ -1184,7 +1325,7 @@ function demoRec(){
     {t:1130,secs:4,cause:"pc",sure:true,seen:false,e:E({speed:22})}];
   for(let i=0;i<220;i++){const t=i*1440/220,w=Math.sin(i*.9)*6+Math.sin(i*.37)*5,m=moments.find(m=>m.t<t+6.6&&m.t+m.secs>t);
     buckets.push([m?150*m.e.speed/100:128+w,m?150*m.e.speed/100+15:150+w,i%44===0&&i>40||m&&m.cause==="scan"?1:0,m?1:0])}
-  return {on:false,when:Date.now()/1000-4000,secs:1440,events:true,log:true,source:"pc",typical:150,buckets,moments,total:4,repaired:23,
+  return {on:false,when:Date.now()/1000-4000,secs:1440,events:true,log:true,source:"pc",typical:150,buckets,moments,total:4,repaired:23,stream:1440,double:false,channel:37,past:[{when:Date.now()/1000-90000,stream:1320,typical:148,total:11,bad:64,causes:{loss:6,scan:3,weak:2},channel:5}],
     norm:{speed:150,sig:-46,gap:16,rate:1200,others:9,cpu:48,home:.3,hot:0}};
 }
 function demoState(){
@@ -1329,6 +1470,9 @@ async function act(id){
   if(id.startsWith("pick:"))picked=+id.slice(5);
   if(id==="clear")tiles.clear();
   if(id==="mprev"||id==="mnext"){const n=rec.moments.length;moment=(moment+(id==="mnext"?1:n-1))%n}
+  if(id==="olderrec")older=(older+1)%rec.past.length;
+  if(id==="report")try{if(!demo){const f=(await call("api/rec/report",true)).path;notice="Saved to "+f.replace(/^\/home\/[^/]+\//,"")}else notice="This is a preview, so that button does nothing here"}catch(e){notice="The report couldn't be saved"}
+  if(id==="install"&&!demo)try{S=await call("api/updates/install",true)}catch(e){}
   if(id==="recstart")moment=0;
   if(id==="names"){hideNames=!hideNames;remember("hideNames",hideNames)}
   if(id==="small")small=!small;
@@ -1598,7 +1742,7 @@ function wrap(t,x,y,size,w,color){dx.font="400 "+size+"px "+FONT;dx.fillStyle=co
 function box(k,fill,ink,size){dx.fillStyle=fill;dx.beginPath();dx.roundRect(k.x,k.y,k.w,k.h,16);dx.fill();
   dx.textAlign="center";text(k.t,k.x+k.w/2,k.y+k.h/2+size*.36,size,ink,600,k.w-16);dx.textAlign="left"}
 function button(id,t,x,y,w,h=90,size=35,on=false){const k={id,t,x,y,w,h},hot=hotBtn===id;buttons.push({...k,y:y+dx.getTransform().f});box(k,hot?"#5ef0c0":on?"#eaf1f7":"#2c435e",hot?"#06231a":on?"#0b111a":"#ffffff",size)}
-function buttonRow(L,y){if(!L.length)return;const n=Math.max(L.length,3),w=(DW-96-(n-1)*16)/n;L.forEach(([id,t],i)=>button(id,t,48+i*(w+16),y,w))}
+function buttonRow(L,y){if(!L.length)return;const n=Math.max(L.length,3),w=(DW-96-(n-1)*16)/n;L.forEach(([id,t],i)=>button(id,t,48+i*(w+16),y,w,90,n>4?30:35))}
 const dateOf=t=>new Date(t).toLocaleString(undefined,{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"});
 const signed=(v,u)=>(Math.round(v)>0?"+":"")+(Math.round(v)||0)+" "+u;
 const DIMTEXT="#c3d2e0";
@@ -1658,8 +1802,8 @@ const CAUSES={
   download:["The headset was downloading something","Pause downloads and updates on the headset while you play."],
   decoder:["The headset's video decoder got stuck","Try a lower bitrate in the streaming settings. If it keeps happening, restart the headset."],
   hot:["The headset was hot or overloaded","Close other apps on the headset, and let it cool down."],
-  loss:["Video data was lost on the way","Signal was fine, so this looks like brief interference. Try another PC channel or USB port."],
-  pc:["The PC sent less video","Look at the PC: a loading screen, the game or the graphics card. No video was lost over Wi-Fi."],
+  loss:["A Wi-Fi hiccup, with good signal","Looks like brief interference. Try another PC channel, a lower bitrate, or another USB port for the adapter."],
+  pc:["The PC sent less video","Could be a loading screen, the game, or the PC holding back after a Wi-Fi hiccup. The headset can't tell which."],
   unknown:["No clear cause","Nothing stood out on the headset. It could be brief interference, the PC or the game."]};
 const clock=t=>Math.floor(t/60)+":"+String(Math.floor(t%60)).padStart(2,"0");
 let moment=0;
@@ -1686,6 +1830,22 @@ function drawMoment(dim){
   L.slice(0,10).forEach(([k,v,hot],i)=>{const x=48+(i%2)*560,y=370+(i>>1)*35;text(k,x,y,28,dim);text(v,x+260,y,28,hot?bad:"#ffffff",600,290)});
   buttonRow([["mprev","Previous"],["mnext","Next"],["page:rec","Back"]],540);
 }
+let older=0;
+function drawRecCompare(dim){
+  const q=rec,P=q.past,p=P[older=clamp(older,0,P.length-1)],by={};q.moments.forEach(m=>by[m.cause]=(by[m.cause]||0)+1);
+  const now={when:q.when,stream:q.stream||0,typical:q.typical,total:q.total||0,bad:q.moments.reduce((a,m)=>a+m.secs,0),causes:by,channel:q.channel};
+  const rate=x=>x.stream?x.total/(x.stream/600):0,a=rate(p),b=rate(now),short=Math.min(p.stream,now.stream)<300;
+  const word=short?"Too short to be sure":b<=a*.7&&a-b>=.5?"Fewer stutters than before":b>=a*1.4&&b-a>=.5?"More stutters than before":"About the same as before";
+  text(word,48,84,44,short?"#f2b233":word[0]==="F"?"#5ef0c0":word[0]==="M"?"#f2b233":"#ffffff",600);
+  text(short?"Stream for at least 5 minutes each time for a fair comparison.":"Counted per 10 minutes, so different lengths compare fairly.",48,130,29,dim);
+  text(dateOf(p.when*1000),620,186,30,dim,600);text("Latest",920,186,30,dim,600);
+  const top=x=>{const k=Object.entries(x.causes).sort((a,b)=>b[1]-a[1])[0];return k?SHORT[k[0]]:"none"};
+  [["Stutters per 10 min",a.toFixed(1),b.toFixed(1),b-a],["Time affected",...[p,now].map(x=>(x.stream?100*x.bad/x.stream:0).toFixed(1)+"%"),(now.stream?now.bad/now.stream:0)-(p.stream?p.bad/p.stream:0)],
+    ["Main cause",top(p),top(now),0],["Usual speed",p.typical+" Mbit/s",now.typical+" Mbit/s",0],["PC channel",p.channel||"?",now.channel||"?",0],["Streamed",...[p,now].map(x=>Math.round(x.stream/60)+" min"),0]]
+    .forEach(([k,x,y,d],i)=>{const h=238+i*50;text(k,48,h,32,dim);text(String(x),620,h,32,"#ffffff",600,280);text(String(y),920,h,32,!short&&d<0?"#5ef0c0":!short&&d>0?"#f2b233":"#ffffff",600,240)});
+  buttonRow((P.length>1?[["olderrec","Pick another"]]:[]).concat([["page:rec","Back"]]),540);
+}
+const SHORT={scan:"Headset scans",weak:"Weak signal",busy:"Busy channel",download:"Downloads",decoder:"Decoder",hot:"Headset load",loss:"Wi-Fi hiccups",pc:"Less from PC",unknown:"Unclear"};
 function drawRecorder(dim){
   const q=rec,min=t=>t<60?t+" s":Math.round(t/60)+" min",row=[["page:","PC channel"],q&&q.on?["recstop","Stop"]:["recstart",q&&q.when?"Record again":"Start recording"]];
   text("Stutter recorder",48,84,44,"#ffffff",600);
@@ -1700,11 +1860,13 @@ function drawRecorder(dim){
     else{
       const by={};M.forEach(m=>by[m.cause]=(by[m.cause]||0)+1);
       Object.entries(by).sort((a,b)=>b[1]-a[1]).slice(0,3).forEach(([k,n])=>L.push(n+" ×  "+CAUSES[k][0]));
-      row.push(["page:recd","See each one"]);
+      row.push(["page:recd","Details"]);
     }
-    if(q.typical&&!q.log&&q.secs>20)L.push("The headset's streaming log wasn't available, so causes are less certain.");
+    if(!q.on&&q.typical){if((q.past||[]).length)row.push(["page:reccmp","Compare"]);row.push(["report","Save report"])}
+    if(q.double)L.push("Video may be sent twice. Try streaming with home Wi-Fi off.");
+    else if(q.typical&&!q.log&&q.secs>20)L.push("The headset's streaming log wasn't available, so causes are less certain.");
     else if(q.typical&&!M.length&&q.repaired)L.push("Lost data was repaired in time "+q.repaired+" times.");
-    L.slice(0,4).forEach((t,i)=>text(t,48,404+i*42,32,"#eaf1f7",i?400:600,1100));
+    L.slice(0,4).forEach((t,i)=>text(t,48,398+i*40,32,"#eaf1f7",i?400:600,1100));
     if(M.length)text(total+(total===1?" stutter":" stutters"),1152-150,84,32,"#ffffff",600);
   }else wrap("Finds out why PC streaming stutters. Press Start recording, then play from your PC as usual and leave this app open in the background. When you come back, you'll see each stutter and what caused it.",48,150,34,1090,dim);
   buttonRow(row,540);
@@ -1712,7 +1874,7 @@ function drawRecorder(dim){
 function drawMore(dim){
   const u=S.update||{},row=(i,t,sub,id,b)=>{const y=70+i*152;text(t,48,y,38,"#ffffff",600);wrap(sub,48,y+44,30,700,dim);button(id,b,820,y-26,332,88)};
   row(0,"Network names","Swap real names for numbers, so screenshots and clips are safe to share.","names",hideNames?"Show names":"Hide names");
-  row(1,"Update check",u.new?"Version "+u.new+" is out. Close the app and run the install line again.":u.on?(u.failed?"Couldn't reach GitHub.":u.checked?"You have the newest version.":"Checking…")+" Looks on GitHub each time the app opens.":"Off. If on, the app looks for a new version on GitHub when it opens.","updates",u.on?"Turn off":"Turn on");
+  row(1,"Update check",u.state==="done"?"Version "+(u.new||"")+" is installed. Close the app and open it again to use it.":u.state==="failed"?"The update didn't work: "+u.problem+".":u.new?"Version "+u.new+" is out. It takes a few seconds and keeps your saved maps.":u.on?(u.failed?"Couldn't reach GitHub.":u.checked?"You have the newest version.":"Checking…")+" Looks on GitHub each time the app opens.":"Off. If on, the app looks for a new version on GitHub when it opens.",u.new&&u.state!=="done"?"install":"updates",u.new&&u.state!=="done"?(u.state==="working"?"Updating…":u.state==="failed"?"Try again":"Update now"):u.on?"Turn off":"Turn on");
   row(2,"Quick guide","A one-minute tour of what everything means.","tour","Show guide");
 }
 const TOUR=[["Each shape is a Wi-Fi network","Wider shapes use more channels. Taller ones are stronger. Yours is green. Point at any shape for details."],
@@ -1754,6 +1916,7 @@ function buildDesk(){
   dx.save();dx.translate(0,96);
   if(tab==="more")drawMore(dim);
   else if(tab==="pc"&&page==="recd"&&rec&&rec.moments&&rec.moments.length)drawMoment(dim);
+  else if(tab==="pc"&&page==="reccmp"&&rec&&(rec.past||[]).length)drawRecCompare(dim);
   else if(tab==="pc"&&page.startsWith("rec"))drawRecorder(dim);
   else if(noData){text("Can't scan for Wi-Fi",48,90,44,"#eaf1f7",600);wrap(S.error,48,150,32,1100,dim);if(!demo)buttonRow([["scan","Try again"],["demo","Show an example"]],540)}
   else if(!loaded||(!S.aps.length&&S.scanning))text("Scanning for networks. This takes up to 15 seconds.",48,90,34);
@@ -1799,7 +1962,7 @@ function buildDesk(){
   dx.restore();
   buttonRow(xr?[["room",!see?"See my room":mode==="map"?["Room clear","Room dimmed"][mapDim]:["Room dimmed","Room clear","Room hidden"][dimStep]],["small","Smaller menu"],["centre","Recentre"],["exit","Exit VR"]].filter(k=>k[0]!=="room"||see||arOK)
     :[["names",hideNames?"Show names":"Hide names"],["tour","Show guide"]],742);
-  const st=notice||(demo?"Example data, not your Wi-Fi":S.error&&S.aps.length?S.error:u.new?"Version "+u.new+" is available. See More.":S.recording?"Recording streaming quality. Wi-Fi scans wait.":mode==="map"?"Wi-Fi scans wait while the room map is open":S.paused?"Scans paused. Signal strength stays live.":S.streaming==="pc"?"PC stream running, so Wi-Fi scans wait":S.streaming?"Busy download or stream, so Wi-Fi scans wait":S.age==null?"":"Scans every 30 seconds");
+  const st=notice||(demo?"Example data, not your Wi-Fi":S.error&&S.aps.length?S.error:u.state==="done"?"Updated. Close the app and open it again.":u.new?"Version "+u.new+" is available. See More.":S.recording?"Recording streaming quality. Wi-Fi scans wait.":mode==="map"?"Wi-Fi scans wait while the room map is open":S.paused?"Scans paused. Signal strength stays live.":S.streaming==="pc"?"PC stream running, so Wi-Fi scans wait":S.streaming?"Busy download or stream, so Wi-Fi scans wait":S.age==null?"":"Scans every 30 seconds");
   text(st,48,874,30,!notice&&(demo||S.error||u.new)?"#f2b233":dim,400,840);
   if(S.version){dx.textAlign="right";text("Version "+S.version,DW-48,874,30,dim);dx.textAlign="left"}
   deskTex=texture(dc,deskTex);
@@ -2015,6 +2178,8 @@ Terminal=false
 Categories=Utility;Network;
 __WCV_END__
 chmod +x "$DESKTOP"
+
+if [ -n "${WCV_UPDATE:-}" ]; then echo "Updated to $(python3 "$DIR/server.py" --version)"; finish 0; fi
 
 say "Checking the Wi-Fi scanner (up to 45 seconds)..."
 if ! python3 "$DIR/server.py" --check; then

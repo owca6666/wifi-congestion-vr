@@ -1,0 +1,127 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func parse(text string) *Parser {
+	p := &Parser{}
+	for _, l := range strings.Split(text, "\n") {
+		p.Line(l)
+	}
+	return p
+}
+
+var base = time.Date(2026, 12, 25, 16, 0, 0, 0, time.Local)
+
+func at(sec float64, msg string) string {
+	return base.Add(time.Duration(sec*1000)*time.Millisecond).Format("Mon Jan 02 2006 15:04:05.000") + " [Info] - " + msg + "\n"
+}
+
+// session builds a log: a clean stream with extra lines put in.
+func session(secs int, extra ...string) string {
+	b := at(0, "vrserver 2.19.7 startup with PID=1") + at(0.1, "Using adapter NVIDIA GeForce RTX 4090 (vendor 0x10de) for GPU preference 2.") +
+		at(0.2, "driver_vrlink: Display Frequency: 120.004799") + at(0.3, "SVLDataLinkUber::AddAndInitLinkTransfer 10.0.0.2 (BIND)") + at(1, "Connection active at 1.8")
+	for t := 15; t <= secs; t += 15 {
+		b += at(float64(t), "[ProblemAttribution] 1800 frames, outcomes:")
+		for _, e := range extra {
+			if strings.HasPrefix(e, fmt.Sprint(t, "|")) {
+				b += at(float64(t), strings.SplitN(e, "|", 2)[1])
+			}
+		}
+	}
+	return b
+}
+
+func TestRealLog(t *testing.T) {
+	path := os.Getenv("REAL_LOG")
+	if path == "" {
+		t.Skip("set REAL_LOG to a driver_vrlink.txt")
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := parse(string(b))
+	if len(p.Sessions) != 1 {
+		t.Fatal("sessions", len(p.Sessions))
+	}
+	s := finish(p.Sessions[0], nil)
+	t.Logf("%s %.0fs %v Hz %v Mbit auto=%d ping=%v links=%d frames=%d bad=%d felt=%d %s %v", s.GPU, s.Secs, s.Hz, s.Bitrate, s.Auto, s.Ping, s.Links, s.Frames, s.Bad, s.Felt, s.Verdict, s.Causes)
+	for _, w := range s.Windows {
+		t.Log(w.T, w.Bad, w.By, w.Cause, w.Also)
+	}
+	for _, h := range s.Hiccups {
+		t.Log(h.T, h.Ms, h.Kind)
+	}
+	t.Log(s.Advice)
+	if len(s.Windows) != 15 || s.Bad != 99 || len(s.Hiccups) != 12 || s.Live || s.Auto != 0 || s.Links != 2 {
+		t.Fatal("unexpected totals", len(s.Windows), s.Bad, len(s.Hiccups))
+	}
+}
+
+func TestCauses(t *testing.T) {
+	for want, with := range map[string]string{
+		"wifi": "Holdoff 20 RetransmitRequested 12 NetworkSlow 18", "game": "AppSlow 20 NetworkSlow 3", "gpu": "RenderGpuSlow 20",
+		"encode": "EncodeSlow 20", "headset": "DecodeSlow 20 PreDecodeSlow 4", "unclear": "ClientRxLoss 20 WgpGap 3"} {
+		x := strings.Replace(session(60), at(45, "[ProblemAttribution] 1800 frames, outcomes:"),
+			at(45, "[ProblemAttribution] 1800 frames, outcomes: DisplayedLate 20 Mispredicted 20")+at(45, "[ProblemAttribution] causes: X 1")+
+				at(45, "[ProblemAttribution]   DisplayedLate (20) with: "+with)+at(45, "[ProblemAttribution]   Mispredicted (20) with: AppSlow 20"), 1)
+		s := finish(parse(x + at(70, "Connection inactive at 70")).Sessions[0], nil)
+		if s.Bad != 20 || s.Windows[2].Cause != want || s.Causes[0].Cause != want {
+			t.Errorf("%s: %+v", want, s.Windows[2])
+		}
+	}
+}
+
+func TestHiccups(t *testing.T) {
+	x := session(120) + at(60, "THROTTLE EVENT: 44135") + at(60.01, "Bad link event: d=9.5 ms 350.0 mbit/s -> 350.0 mbit/s, ping 1.9 ms, holdoff 1, auto 0") +
+		at(2, "Bad link event: d=9 ms 350.0 mbit/s -> 350.0 mbit/s, ping 1.9 ms, holdoff 1, auto 0") +
+		at(118, "THROTTLE EVENT: 300614") + at(120, "Connection inactive at 120.0")
+	s := finish(parse(x).Sessions[0], nil)
+	if len(s.Hiccups) != 1 || s.Hiccups[0].Ms != 44.1 || s.Felt != 1 || s.Auto != 0 {
+		t.Fatalf("%+v felt %d", s.Hiccups, s.Felt)
+	}
+	// the longer format, a bitrate that adapts, and Linux's prefix
+	y := at(1, "Connection active at 1") + strings.Replace(at(60, "vrlink: Bad link event: d=83.1 ms 178.7 mbit/s -> 163.5 mbit/s, ping 32.1 ms, holdoff 1, auto 1"), ".000 ", ".000123 ", 1)
+	s = finish(parse(y).Sessions[0], nil)
+	if len(s.Hiccups) != 1 || s.Auto != 1 || s.Bitrate != 163.5 || !s.Live {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestReconnect(t *testing.T) {
+	x := session(60) + at(61, "Connection inactive at 61") + at(66, "Connection active at 66") + at(75, "[ProblemAttribution] 900 frames, outcomes:") + at(90, "Connection inactive at 90")
+	p := parse(x)
+	s := finish(p.Sessions[0], nil)
+	if len(p.Sessions) != 1 || len(s.Hiccups) != 1 || s.Hiccups[0].Kind != "lost" || s.Hiccups[0].Ms != 5000 {
+		t.Fatalf("%d %+v", len(p.Sessions), s.Hiccups)
+	}
+	p = parse(x + at(400, "Connection active at 400"))
+	if len(p.Sessions) != 2 {
+		t.Fatal("a later connection is a new session")
+	}
+}
+
+func TestLoadAdvice(t *testing.T) {
+	x := strings.Replace(session(60), at(45, "[ProblemAttribution] 1800 frames, outcomes:"),
+		at(45, "[ProblemAttribution] 1800 frames, outcomes: DisplayedLate 40")+at(45, "[ProblemAttribution]   DisplayedLate (40) with: AppSlow 40"), 1)
+	for want, l := range map[string]Load{"memory is full": {VRAM: 99, GPU: 99}, "graphics card can't": {GPU: 99, VRAM: 50}, "processor": {CPU: 96, GPU: 40}, "short of memory": {RAM: 97}, "ran late": {CPU: 20, GPU: 60}} {
+		l.at = base.Add(40 * time.Second)
+		s := finish(parse(x).Sessions[0], []Load{l})
+		if len(s.Advice) == 0 || !strings.Contains(s.Advice[0].Title, want) {
+			t.Errorf("%s: %+v", want, s.Advice)
+		}
+	}
+}
+
+func TestJunk(t *testing.T) {
+	p := parse("\n\x00\xff garbage\nFri Dec 25 2026 [Info] - x\n" + at(5, "Bad link event: d=1") + at(6, "[ProblemAttribution] 10 frames"))
+	if len(p.Sessions) != 0 {
+		t.Fatal("made a session out of nothing")
+	}
+}

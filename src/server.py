@@ -2,16 +2,18 @@
 """Wi-Fi Congestion VR: reads nearby Wi-Fi with nmcli/iw and serves the VR page.
 
 Listens on this device only. Wi-Fi data never leaves it. The only internet request is the
-optional update check, which downloads a version number from GitHub.
+optional update check, which downloads a version number from GitHub, and the update itself
+if you press Update now.
 """
-import argparse, bisect, glob, json, os, re, shutil, socket, statistics, subprocess, sys, threading, time, urllib.request
+import argparse, bisect, glob, json, os, re, shutil, socket, statistics, subprocess, sys, tempfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.6.1"
+VERSION = "1.7"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
 VERSION_URL = "https://raw.githubusercontent.com/owca6666/wifi-congestion-vr/main/VERSION"
+INSTALLER_URL = "https://raw.githubusercontent.com/owca6666/wifi-congestion-vr/main/install-wifi-congestion-vr.sh"
 REC_LIMIT = 3 * 3600  # a forgotten recording stops by itself
 CHROMIUM = "org.chromium.Chromium"
 SCAN_EVERY = 30      # seconds between scans
@@ -258,6 +260,7 @@ class Updates:
     def __init__(self):
         self.on = bool(load_json("settings.json", {}).get("updates"))
         self.latest = self.error = None
+        self.state, self.problem = None, None     # of an update started with Update now
         if self.on:
             self.check()
 
@@ -285,7 +288,43 @@ class Updates:
             return [int(x) for x in v.split(".")]
         new = self.on and self.latest and key(self.latest) > key(VERSION)
         return {"on": self.on, "new": self.latest if new else None, "checked": self.latest is not None,
-                "failed": self.error is not None}
+                "failed": self.error is not None, "state": self.state, "problem": self.problem}
+
+    def install(self):
+        if self.state in ("working", "done"):
+            return
+        self.state, self.problem = "working", None
+        threading.Thread(target=self._install, daemon=True).start()
+
+    def _install(self):
+        path = None
+        try:
+            with urllib.request.urlopen(INSTALLER_URL, timeout=30) as r:
+                data = r.read(4_000_000)
+            text = data.decode("utf-8")
+            found = re.search(r'^VERSION = "([\d.]+)"$', text, re.M)
+            if not text.startswith("#!/bin/bash") or not text.rstrip().endswith("finish 0") or not found:
+                raise ValueError("the download was incomplete")
+            newer = [int(x) for x in found.group(1).split(".")] > [int(x) for x in VERSION.split(".")]
+            if not newer:
+                raise ValueError("there is no newer version yet")
+            fd, path = tempfile.mkstemp(suffix=".sh")
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            env = {k: v for k, v in os.environ.items() if k not in ("LD_PRELOAD", "LD_LIBRARY_PATH")}
+            env["WCV_UPDATE"] = "1"
+            for cmd in (["bash", "-n", path], ["bash", path]):
+                p = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+                if p.returncode:
+                    raise ValueError("the installer stopped early")
+            self.latest, self.state = found.group(1), "done"
+        except Exception as e:
+            print("Update failed:", e, flush=True)
+            self.state = "failed"
+            self.problem = str(e) if isinstance(e, ValueError) else "GitHub couldn't be reached"
+        finally:
+            if path:
+                os.unlink(path)
 
 
 # The headset's own streaming log. First match wins.
@@ -412,7 +451,8 @@ def judge(e, norm, log, scan_share):
     if lost:
         return "loss", True
     if log and e["speed"] is not None and e["speed"] < 60:
-        return "pc", True
+        # After a hiccup the PC holds frames back for a moment, so less video can still mean Wi-Fi trouble.
+        return ("loss", False) if e.get("before") else ("pc", True)
     return "unknown", False
 
 
@@ -470,6 +510,7 @@ def analyse(rows, faults=(), log=False):
                      home=worst(HOME, max) if src == PC else None, hot=bool(hot and hot > (norm["hot"] or 0)),
                      gap=max((rows[k][GAP] for k in range(i, j + 1) if froze(k)), default=None))
             known = {k: e[k] if norm[k] is None and k in ("sig", "others", "cpu") else norm[k] for k in norm}
+            e["before"] = sum(b.get(k, 0) for b in by_row[max(0, i - 4):i] for k in ("abort", "retry", "dropped", "late"))
             cause, sure = judge(e, known, log, scan_share)
             moments.append({"t": part[0][T], "secs": secs, "cause": cause, "sure": bool(sure), "seen": bool(seen or e["gap"]), "e": e})
         i = j + 1
@@ -484,7 +525,70 @@ def analyse(rows, faults=(), log=False):
     repaired = sum(1 for t, k in faults if k == "retry" and not in_moment(t)) if len(moments) < 500 else 0
     return {"source": "pc" if src == PC else "home", "typical": round(norm["speed"]) if active else None,
             "norm": {k: None if v is None else round(v, 1) for k, v in norm.items()},
+            "stream": len(active), "double": seems_double(active) if src == PC else False,
             "total": len(moments), "moments": moments[:200], "buckets": buckets, "repaired": repaired}
+
+
+def seems_double(active):
+    """Is home Wi-Fi carrying about as much as the PC link, for most of the stream?
+    SteamVR can send the video over both at once, which costs airtime."""
+    both = [r for r in active if r[PC] is not None and r[HOME] is not None]
+    busy = [r for r in both if r[HOME] >= 10 and r[HOME] >= 0.3 * r[PC]]
+    return len(both) >= 30 and len(busy) >= 0.6 * len(both)
+
+
+def summary(res, when, channel):
+    """The few numbers worth keeping from a recording, to compare it with later ones."""
+    causes = {}
+    for m in res["moments"]:
+        causes[m["cause"]] = causes.get(m["cause"], 0) + 1
+    return {"when": when, "stream": res.get("stream", 0), "typical": res["typical"], "total": res.get("total", 0),
+            "bad": sum(m["secs"] for m in res["moments"]), "causes": causes, "channel": channel}
+
+
+CAUSE_NAMES = {
+    "scan": "Headset scanning for Wi-Fi", "weak": "Signal dropped", "busy": "Other networks on the channel",
+    "download": "Headset downloading", "decoder": "Video decoder stuck", "hot": "Headset hot or overloaded",
+    "loss": "Video lost on the way", "pc": "PC sent less video", "unknown": "No clear cause"}
+
+
+def report_text(info, pc):
+    """A report that is safe to post: no network names, addresses or serial numbers."""
+    out = ["Wi-Fi Congestion VR %s stutter report" % VERSION]
+    try:
+        with open("/etc/os-release") as f:
+            rel = dict(l.rstrip("\n").split("=", 1) for l in f if "=" in l)
+        out.append("System: %s %s" % (rel.get("NAME", "?").strip('"'), rel.get("VERSION_ID", "?").strip('"')))
+    except OSError:
+        pass
+    when = info["when"] or 0
+    out.append("Recorded: %s, %d min %d s" % (time.strftime("%Y-%m-%d %H:%M", time.localtime(when)), info["secs"] // 60, info["secs"] % 60))
+    out.append("Stream: %s, %s for %d min" % ("PC adapter" if info["source"] == "pc" else "home Wi-Fi", "nothing seen" if info["typical"] is None else "usually %s Mbit/s" % info["typical"], info.get("stream", 0) // 60))
+    if pc and pc.get("freq"):
+        out.append("PC link: channel %d, %d MHz" % (pc["channel"], pc["width"]))
+    n = info.get("norm") or {}
+    out.append("Usual: signal %s dBm, link rate %s Mbit/s, others on channel %s%%, headset load %s%%" % tuple(
+        "?" if n.get(k) is None else round(n[k]) for k in ("sig", "rate", "others", "cpu")))
+    out.append("Streaming log: %s. Scan tracking: %s. Sent twice: %s" % (
+        "yes" if info["log"] else "no", "yes" if info["events"] else "no", "probably" if info.get("double") else "no sign"))
+    moments = info["moments"]
+    out += ["", "Stutters: %d" % info.get("total", 0)]
+    tally = {}
+    for m in moments:
+        tally[m["cause"]] = tally.get(m["cause"], 0) + 1
+    out += ["  %d x %s" % (c, CAUSE_NAMES[k]) for k, c in sorted(tally.items(), key=lambda x: -x[1])]
+    if moments:
+        out += ["", "Time      Lasted  Speed  Signal  Lost  Repaired  Decoder  Pause   Cause"]
+    for m in moments[:60]:
+        e = m["e"]
+        out.append("%s  %4d s  %4d%%  %6s  %4d  %8d  %7s  %6s  %s%s" % (
+            time.strftime("%H:%M:%S", time.localtime(when + m["t"])), m["secs"], e["speed"],
+            "?" if e["sig"] is None else round(e["sig"]), e["abort"] + e["dropped"], e["retry"],
+            "stuck" if e["stuck"] else "ok", "-" if not e["gap"] else "%d ms" % e["gap"], CAUSE_NAMES[m["cause"]],
+            "" if m["sure"] else " (possibly)"))
+    if len(moments) > 60:
+        out.append("... and %d more" % (info["total"] - 60))
+    return "\n".join(out) + "\n"
 
 
 def read_number(path):
@@ -509,12 +613,33 @@ class Recorder:
         self.thread = None
         self.cache = (None, None)
         self.watch, self.gap = None, None
+        self.channel = old.get("channel")
+        self.past = [p for p in load_json("history.json", []) if isinstance(p, dict) and p.get("when")]
+        if self.rows and all(p["when"] != self.when for p in self.past):
+            self._remember()
+
+    def _remember(self):
+        res = analyse(self.rows, self.faults, bool(self.log))
+        if res["typical"]:
+            self.past = [p for p in self.past if p["when"] != self.when]
+            self.past = sorted(self.past + [summary(res, self.when, self.channel)], key=lambda p: -p["when"])[:10]
+            save_json("history.json", self.past)
+
+    def report(self):
+        """Save the report where the person can find it, and say where."""
+        code, out, _ = run(["xdg-user-dir", "DOWNLOAD"])
+        folder = out.strip() if not code and os.path.isdir(out.strip()) else os.path.expanduser("~/Downloads")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "stutter-report-%s.txt" % time.strftime("%Y-%m-%d-%H%M", time.localtime(self.when)))
+        with open(path, "w") as f:
+            f.write(report_text(self.info(), dict(self.scanner.state.get("pc") or {}, **({"channel": self.channel} if self.channel else {}))))
+        return path
 
     def start(self):
         if self.on:
             return
         self.finish()
-        self.rows, self.faults, self.log = [], [], None
+        self.rows, self.faults, self.log, self.channel = [], [], None, None
         self.when, self.on, self.events = time.time(), True, False
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
@@ -626,6 +751,8 @@ class Recorder:
             if n % 10 == 0:     # the PC link may only appear once streaming starts
                 info = self.scanner.pc_link()
                 pc = info["iface"] if info else None
+                if info and info.get("freq"):
+                    self.channel = info["channel"]
                 try:
                     home = self.scanner.state["iface"] or self.scanner.interface()
                 except RuntimeError:
@@ -671,8 +798,9 @@ class Recorder:
         if proc:
             proc.terminate()
         if self.when == mine:
-            self.on = False
             self._save()
+            self._remember()
+            self.on = False
 
     def _note(self, log):
         self.faults += [[round(at - self.when, 1), kind] for at, kind in log.poll() if at >= self.when]
@@ -680,6 +808,7 @@ class Recorder:
 
     def _save(self):
         save_json("recording.json", {"when": self.when, "events": self.events, "log": self.log,
+                                     "channel": self.channel,
                                      "faults": self.faults, "rows": self.rows})
 
     def info(self):
@@ -688,7 +817,7 @@ class Recorder:
         if self.cache[0] != key:
             self.cache = (key, analyse(rows, faults, bool(self.log)))
         return dict(self.cache[1], on=self.on, when=self.when, events=self.events, log=bool(self.log),
-                    secs=round(rows[-1][0]) if rows else 0)
+                    channel=self.channel, past=[p for p in self.past if p["when"] != self.when], secs=round(rows[-1][0]) if rows else 0)
 
 
 class StreamWatch:
@@ -950,6 +1079,14 @@ def make_handler(scanner, port):
                 scanner.paused = self.path == "/api/pause"
             elif self.path in ("/api/updates/on", "/api/updates/off"):
                 scanner.updates.set(self.path.endswith("on"))
+            elif self.path == "/api/updates/install":
+                scanner.updates.install()
+            elif self.path == "/api/rec/report":
+                try:
+                    return self.reply(200, {"path": scanner.recorder.report()})
+                except (OSError, TypeError, KeyError) as e:
+                    print("Report failed:", e, flush=True)
+                    return self.reply(500, {"error": "report"})
             elif self.path == "/api/rec/start":
                 scanner.recorder.start()
                 return self.reply(200, scanner.recorder.info())

@@ -1,0 +1,447 @@
+// Wi-Fi Congestion for PC: explains stutters when streaming to a Steam Frame, from the PC's side.
+//
+// It reads SteamVR's own streaming log and notes how busy the PC is. It listens on this PC only,
+// changes nothing, and sends nothing anywhere.
+package main
+
+import (
+	"bytes"
+	"context"
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	appName = "Wi-Fi Congestion for PC"
+	version = "1.0"
+	port    = 47814
+	keep    = 30 // finished sessions to remember
+)
+
+//go:embed page.html
+var page []byte
+
+type App struct {
+	mu      sync.Mutex
+	parser  *Parser
+	path    string
+	pos     int64
+	head    []byte // first line of the log, to notice when SteamVR starts a new one
+	part    []byte
+	loads   []Load
+	saved   []*Session
+	smi     [3]float64 // GPU %, graphics memory %, temperature
+	smiAt   time.Time
+	viewers int
+	seen    time.Time
+	quit    chan struct{}
+	once    sync.Once
+}
+
+func (a *App) findLog() string {
+	var best string
+	var newest time.Time
+	for _, d := range steamDirs() {
+		p := filepath.Join(d, "logs", "driver_vrlink.txt")
+		if st, err := os.Stat(p); err == nil && st.ModTime().After(newest) {
+			best, newest = p, st.ModTime()
+		}
+	}
+	return best
+}
+
+func feed(p *Parser, data []byte) []byte {
+	for {
+		i := bytes.IndexByte(data, '\n')
+		if i < 0 {
+			return append([]byte(nil), data...)
+		}
+		p.Line(string(data[:i]))
+		data = data[i+1:]
+	}
+}
+
+// poll reads whatever SteamVR has added since last time.
+func (a *App) poll() {
+	path := a.findLog()
+	if path == "" {
+		return
+	}
+	f, err := openShared(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return
+	}
+	head := make([]byte, min(st.Size(), 160))
+	if _, err := io.ReadFull(f, head); err != nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if path != a.path || st.Size() < a.pos || !bytes.HasPrefix(head, a.head) {
+		a.keepFinished(true)
+		a.parser, a.pos, a.part, a.path = &Parser{}, 0, nil, path
+	}
+	a.head = head
+	if st.Size() == a.pos {
+		return
+	}
+	if _, err := f.Seek(a.pos, io.SeekStart); err != nil {
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 64<<20))
+	if err != nil && len(data) == 0 {
+		return
+	}
+	a.pos += int64(len(data))
+	a.part = feed(a.parser, append(a.part, data...))
+	a.keepFinished(false)
+}
+
+func (a *App) file() string { return filepath.Join(dataDir(), "sessions.json") }
+
+func (a *App) load() {
+	b, err := os.ReadFile(a.file())
+	if err == nil {
+		json.Unmarshal(b, &a.saved)
+	}
+}
+
+// keepFinished stores sessions that have ended, because SteamVR throws its old logs away.
+func (a *App) keepFinished(all bool) {
+	changed := false
+	for _, s := range a.parser.Sessions {
+		if s.Live && !all {
+			continue
+		}
+		s.Live = false
+		done := finish(s, a.loads)
+		if done.Frames == 0 {
+			continue
+		}
+		done.Loads = nil // each window already holds the readings that matter
+		have := false
+		for i, o := range a.saved {
+			if o.When.Equal(done.When) {
+				have = true
+				if done.Secs > o.Secs+0.5 { // it went on after a dropout
+					a.saved[i], changed = done, true
+				}
+			}
+		}
+		if !have {
+			a.saved, changed = append(a.saved, done), true
+		}
+	}
+	if !changed {
+		return
+	}
+	sort.Slice(a.saved, func(i, j int) bool { return a.saved[i].When.After(a.saved[j].When) })
+	if len(a.saved) > keep {
+		a.saved = a.saved[:keep]
+	}
+	b, err := json.Marshal(a.saved)
+	if err != nil || os.MkdirAll(dataDir(), 0o755) != nil {
+		return
+	}
+	if os.WriteFile(a.file()+".tmp", b, 0o600) == nil {
+		os.Rename(a.file()+".tmp", a.file())
+	}
+}
+
+// all lists every known session, newest first.
+func (a *App) all() []*Session {
+	out := append([]*Session{}, a.saved...)
+	for _, s := range a.parser.Sessions {
+		if s.Live {
+			out = append(out, finish(s, a.loads))
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].When.After(out[j].When) })
+	return out
+}
+
+func (a *App) streaming() bool {
+	n := len(a.parser.Sessions)
+	return n > 0 && a.parser.Sessions[n-1].Live && time.Since(a.parser.last) < 2*time.Minute
+}
+
+func brief(s *Session) *Brief {
+	b := &Brief{When: s.When, Secs: s.Secs, BadPct: badPct(s), Per10: per10(s), Bitrate: s.Bitrate}
+	if len(s.Causes) > 0 {
+		b.Cause = s.Causes[0].Cause
+	}
+	return b
+}
+
+// watchGPU keeps one nvidia-smi running, which is lighter than starting it again and again.
+func (a *App) watchGPU(ctx context.Context) {
+	path := smiPath()
+	for path != "" && ctx.Err() == nil {
+		c := exec.CommandContext(ctx, path, "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu", "--format=csv,noheader,nounits", "-l", "2")
+		hide(c)
+		out, err := c.StdoutPipe()
+		if err != nil || c.Start() != nil {
+			return
+		}
+		buf, line := make([]byte, 256), ""
+		for {
+			n, err := out.Read(buf)
+			line += string(buf[:n])
+			for {
+				l, rest, ok := strings.Cut(line, "\n")
+				if !ok {
+					break
+				}
+				line = rest
+				if v, ok := parseSMI(l); ok {
+					a.mu.Lock()
+					a.smi, a.smiAt = v, time.Now()
+					a.mu.Unlock()
+				}
+			}
+			if err != nil {
+				break
+			}
+		}
+		c.Wait()
+		select {
+		case <-ctx.Done():
+		case <-time.After(30 * time.Second):
+		}
+	}
+}
+
+func parseSMI(l string) (v [3]float64, ok bool) {
+	f := strings.Split(l, ",")
+	if len(f) != 4 {
+		return
+	}
+	var n [4]float64
+	for i := range f {
+		x, err := strconv.ParseFloat(strings.TrimSpace(f[i]), 64)
+		if err != nil {
+			return
+		}
+		n[i] = x
+	}
+	if n[2] <= 0 {
+		return
+	}
+	return [3]float64{n[0], math.Round(100 * n[1] / n[2]), n[3]}, true
+}
+
+func (a *App) run() {
+	idle, total, _ := cpuTimes()
+	for {
+		a.poll()
+		time.Sleep(time.Second)
+		l := Load{CPU: -1, RAM: math.Round(memoryUsed()), GPU: -1, VRAM: -1, GPUTemp: -1, at: time.Now()}
+		if i, t, ok := cpuTimes(); ok && t > total {
+			l.CPU = math.Round(100 * (1 - float64(i-idle)/float64(t-total)))
+			idle, total = i, t
+		}
+		a.mu.Lock()
+		if time.Since(a.smiAt) < 5*time.Second {
+			l.GPU, l.VRAM, l.GPUTemp = a.smi[0], a.smi[1], a.smi[2]
+		}
+		if a.streaming() {
+			a.loads = append(a.loads, l)
+			if len(a.loads) > 6*3600 {
+				a.loads = a.loads[3600:]
+			}
+			a.seen = time.Now()
+		} else if len(a.loads) > 0 && time.Since(a.loads[len(a.loads)-1].at) > 5*time.Minute {
+			a.loads = nil
+		}
+		// Leave when the window has been closed for a while and nothing is streaming.
+		idleFor := time.Since(a.seen)
+		if a.viewers > 0 {
+			a.seen = time.Now()
+		} else if idleFor > 2*time.Minute {
+			a.mu.Unlock()
+			a.stop()
+			return
+		}
+		a.mu.Unlock()
+	}
+}
+
+func (a *App) stop() { a.once.Do(func() { close(a.quit) }) }
+
+func (a *App) state(pick string) any {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	list := a.all()
+	type item struct {
+		*Brief
+		ID      string `json:"id"`
+		Live    bool   `json:"live"`
+		Verdict string `json:"verdict"`
+	}
+	items := []item{}
+	var cur *Session
+	for i, s := range list {
+		id := strconv.FormatInt(s.When.UnixMilli(), 10)
+		items = append(items, item{brief(s), id, s.Live, s.Verdict})
+		if id == pick || (pick == "" && i == 0) {
+			c := *s
+			if i+1 < len(list) {
+				c.Previous = brief(list[i+1])
+			}
+			c.Loads = nil
+			cur = &c
+		}
+	}
+	return map[string]any{"app": appName, "version": version, "log": a.path != "", "streaming": a.streaming(),
+		"sessions": items, "session": cur, "feltMs": func() float64 {
+			if cur != nil {
+				return math.Round(feltMs(cur.Hz))
+			}
+			return 25
+		}()}
+}
+
+func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Refuse other websites that try to reach this program through the browser.
+	host := fmt.Sprintf("127.0.0.1:%d", port)
+	if o := r.Header.Get("Origin"); r.Host != host || (o != "" && o != "http://"+host) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	send := func(v any) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(v)
+	}
+	switch r.Method + " " + r.URL.Path {
+	case "GET /":
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "default-src 'self' 'unsafe-inline'; img-src data:")
+		w.Write(page)
+	case "GET /ping":
+		send(map[string]string{"app": appName})
+	case "GET /state":
+		send(a.state(r.URL.Query().Get("id")))
+	case "GET /live": // stays open while the window does, even when Windows slows the window down
+		f, ok := w.(http.Flusher)
+		if !ok {
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, ": hello\n\n")
+		f.Flush()
+		a.view(1)
+		defer a.view(-1)
+		t := time.NewTicker(20 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-a.quit:
+				return
+			case <-t.C:
+				io.WriteString(w, ": still here\n\n")
+				f.Flush()
+			}
+		}
+	case "POST /open": // a log file chosen by hand
+		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<20))
+		if err != nil {
+			http.Error(w, "too big", http.StatusRequestEntityTooLarge)
+			return
+		}
+		p := &Parser{}
+		feed(p, append(data, '\n'))
+		out := []*Session{}
+		for i := len(p.Sessions) - 1; i >= 0; i-- {
+			p.Sessions[i].Live = false
+			if s := finish(p.Sessions[i], nil); s.Frames > 0 {
+				out = append(out, s)
+			}
+		}
+		send(map[string]any{"sessions": out})
+	case "POST /quit":
+		send(true)
+		a.stop()
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (a *App) view(n int) {
+	a.mu.Lock()
+	a.viewers += n
+	a.seen = time.Now()
+	a.mu.Unlock()
+}
+
+func alreadyRunning(url string) bool {
+	c := http.Client{Timeout: 2 * time.Second}
+	r, err := c.Get(url + "ping")
+	if err != nil {
+		return false
+	}
+	defer r.Body.Close()
+	var v struct{ App string }
+	return json.NewDecoder(io.LimitReader(r.Body, 1000)).Decode(&v) == nil && v.App == appName
+}
+
+func main() {
+	show := !(len(os.Args) > 1 && os.Args[1] == "--no-window")
+	url := fmt.Sprintf("http://127.0.0.1:%d/", port)
+	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		if alreadyRunning(url) {
+			if show {
+				openWindow(url)
+			}
+			return
+		}
+		showError("Another program is using the connection this app needs (port " + strconv.Itoa(port) + "). Restart your PC and try again.")
+		return
+	}
+	a := &App{parser: &Parser{}, seen: time.Now(), quit: make(chan struct{})}
+	a.load()
+	// The session before last is still in SteamVR's previous log.
+	for _, d := range steamDirs() {
+		if f, err := openShared(filepath.Join(d, "logs", "driver_vrlink.previous.txt")); err == nil {
+			data, _ := io.ReadAll(io.LimitReader(f, 64<<20))
+			f.Close()
+			feed(a.parser, append(data, '\n'))
+			a.keepFinished(true)
+			a.parser = &Parser{}
+			break
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.poll()
+	go a.run()
+	go a.watchGPU(ctx)
+	srv := &http.Server{Handler: a, ReadHeaderTimeout: 10 * time.Second}
+	go srv.Serve(l)
+	if show && !openWindow(url) {
+		showError("Your browser couldn't be opened. Open this address yourself:\n" + url)
+	}
+	<-a.quit
+	time.Sleep(200 * time.Millisecond)
+}
