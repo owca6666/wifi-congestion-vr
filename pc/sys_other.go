@@ -84,6 +84,8 @@ func vrRunning() bool {
 	return err == nil
 }
 
+func steamVRStatus() int { return steamVRList("status") }
+
 func steamVRList(what string) int {
 	f := os.Getenv("WCPC_TEST_LIST")
 	if f == "" {

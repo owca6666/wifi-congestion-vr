@@ -82,6 +82,19 @@ func TestReadRecording(t *testing.T) {
 	}
 }
 
+func TestSavedAuto(t *testing.T) {
+	ours, _ := json.Marshal(map[string]any{"manifest_paths": []string{"steamapps.vrmanifest", manifestPath()}})
+	on, off, others := `{"autolaunch" : true, "last_launch_time" : "0"}`, `{"autolaunch" : false}`, `{"manifest_paths" : ["steamapps.vrmanifest"]}`
+	for i, c := range []struct {
+		list, entry string
+		want        int
+	}{{string(ours), on, isOn}, {string(ours), off, isOff}, {others, on, isOff}, {string(ours), "", isOff}, {"", "", isOff}, {"{", on, isOff}} {
+		if got := savedAuto([]byte(c.list), []byte(c.entry)); got != c.want {
+			t.Errorf("%d: got %d, want %d", i, got, c.want)
+		}
+	}
+}
+
 func TestManifest(t *testing.T) {
 	var v struct {
 		Applications []struct {

@@ -11,13 +11,14 @@ import (
 )
 
 // Starting with SteamVR uses SteamVR's own list of apps to launch, the same one shown in its
-// Startup / Shutdown settings. Talking to SteamVR means loading its code, so that happens in a
-// short-lived second copy of this program. If it goes wrong there, a running recording isn't touched.
+// Startup / Shutdown settings. Changing it means loading SteamVR's code, which also starts part of
+// SteamVR for a few seconds. That happens in a short-lived second copy of this program, so if it
+// goes wrong there, a running recording isn't touched. Reading it only takes SteamVR's files.
 
 const (
 	appKey  = "wifi-congestion-pc"
 	quietly = "--steamvr"      // how SteamVR starts the app: record without a window
-	helper  = "--steamvr-list" // the short-lived copy: status, on or off
+	helper  = "--steamvr-list" // the short-lived copy: on or off
 )
 
 // How the helper answers, as exit codes.
@@ -61,7 +62,28 @@ func inTemp() bool {
 	return err == nil && !strings.HasPrefix(rel, "..")
 }
 
+// savedAuto reads the setting from two of SteamVR's files: its list of apps, and what it keeps on this one.
+func savedAuto(list, entry []byte) int {
+	var l struct {
+		Paths []string `json:"manifest_paths"`
+	}
+	var e struct {
+		Auto bool `json:"autolaunch"`
+	}
+	json.Unmarshal(list, &l)
+	json.Unmarshal(entry, &e)
+	for _, p := range l.Paths {
+		if e.Auto && strings.EqualFold(p, manifestPath()) {
+			return isOn
+		}
+	}
+	return isOff
+}
+
 func askSteamVR(what string) int {
+	if what == "status" {
+		return steamVRStatus()
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return failed

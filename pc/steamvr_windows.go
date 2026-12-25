@@ -32,22 +32,39 @@ func vrRunning() bool {
 	return false
 }
 
-// steamVRDir finds SteamVR the way Valve's own loader does.
-func steamVRDir() string {
+// steamVRDirs finds SteamVR and its settings the way Valve's own loader does.
+func steamVRDirs() (program, config string) {
 	b, err := os.ReadFile(filepath.Join(os.Getenv("LOCALAPPDATA"), "openvr", "openvrpaths.vrpath"))
 	if err != nil {
-		return ""
+		return
 	}
-	var v struct{ Runtime []string }
+	var v struct{ Runtime, Config []string }
 	if json.Unmarshal(b, &v) != nil {
+		return
+	}
+	first := func(dirs []string) string {
+		for _, d := range dirs {
+			if st, err := os.Stat(d); err == nil && st.IsDir() {
+				return d
+			}
+		}
 		return ""
 	}
-	for _, d := range v.Runtime {
-		if st, err := os.Stat(d); err == nil && st.IsDir() {
-			return d
-		}
+	return first(v.Runtime), first(v.Config)
+}
+
+func steamVRStatus() int {
+	program, config := steamVRDirs()
+	if program == "" {
+		return noSteamVR
 	}
-	return ""
+	if config == "" {
+		return failed
+	}
+	// Either file may be missing, which means off.
+	list, _ := os.ReadFile(filepath.Join(config, "appconfig.json"))
+	entry, _ := os.ReadFile(filepath.Join(config, "vrappconfig", appKey+".vrappconfig"))
+	return savedAuto(list, entry)
 }
 
 func cstr(s string) uintptr {
@@ -62,7 +79,7 @@ var keepAlive [][]byte // the helper is about to exit, so nothing needs freeing
 // headers: ivrclientcore.h and openvr_capi.h (VR_IVRApplications_FnTable).
 func steamVRList(what string) int {
 	runtime.LockOSThread()
-	dir := steamVRDir()
+	dir, _ := steamVRDirs()
 	if dir == "" {
 		return noSteamVR
 	}
@@ -83,7 +100,7 @@ func steamVRList(what string) int {
 	// A C++ object: its first field points to its list of functions, and each takes the object first.
 	methods := *(**[4]uintptr)(pointer(core))
 	const start, cleanup, getInterface = 0, 1, 3
-	const utility = 4 // use SteamVR's settings and app list without starting it
+	const utility = 4 // use SteamVR's settings and app list without starting VR
 	if r, _, _ := syscall.SyscallN(methods[start], core, utility, 0); int32(r) != 0 {
 		return failed
 	}

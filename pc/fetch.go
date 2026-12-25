@@ -14,13 +14,20 @@ import (
 // headset always has this address there, and its app hands out stutter recordings on this port.
 const headsetNet, headsetAddr, headsetPort = "10.35.78.0/24", "10.35.78.1", 47815
 
-// onAdapter says whether this PC is connected to the headset through the adapter.
+// onAdapter says whether this PC is connected to the headset through the adapter. Windows can keep
+// the address after the link drops, and would then look for the headset on the home network.
 func onAdapter() bool {
 	_, private, _ := net.ParseCIDR(headsetNet)
-	addrs, _ := net.InterfaceAddrs()
-	for _, a := range addrs {
-		if n, ok := a.(*net.IPNet); ok && private.Contains(n.IP) {
-			return true
+	links, _ := net.Interfaces()
+	for _, l := range links {
+		if l.Flags&net.FlagUp == 0 {
+			continue
+		}
+		addrs, _ := l.Addrs()
+		for _, a := range addrs {
+			if n, ok := a.(*net.IPNet); ok && private.Contains(n.IP) {
+				return true
+			}
 		}
 	}
 	return false
