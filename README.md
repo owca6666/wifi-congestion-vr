@@ -100,7 +100,7 @@ The app's own Wi-Fi scans wait while a PC stream or a recording is running, so i
 
 **Wi-Fi Congestion for PC** is an optional companion for the PC you stream from. The headset can see that the PC sent less video, but not why. This app shows whether each rough patch came from the Wi-Fi link, the game, the graphics card, video compression or the headset, and what to try.
 
-![A 15-minute stream summed up as mostly smooth, with one tip and a chart of late frames coloured by cause](docs/pc-overview.png)
+![A 15-minute stream summed up as mostly smooth, with the game's name, one tip, and a chart of late frames coloured by cause that also marks the SteamVR menu and game loading](docs/pc-overview.png)
 
 ### How to use it
 
@@ -117,15 +117,17 @@ Closing the window quits the app. It saves what it has recorded so far.
 
 **Moments to look at** lists each rough patch and noticeable pause, with its main cause and how busy your PC was at the time. It also says if the SteamVR menu was open, or the game was starting, loading or closing. The chart marks those too. If the headset restarts the stream, as it can when a game starts, the app says so and doesn't count it as a stutter. Pauses while the SteamVR menu was open are shown but don't affect the result, unless it was open for most of the stream, as when you only show your desktop.
 
-<img src="docs/pc-moments.png" width="760" alt="A table of rough moments. Some were caused by the Wi-Fi link, others by the graphics card at 99%">
+<img src="docs/pc-moments.png" width="760" alt="A table of rough moments. Some were caused by the Wi-Fi link, others by the graphics card at 99%. Notes say when the SteamVR menu was open or the game was loading">
 
 **Compared with the session before** shows whether your change helped. To compare with an older session, such as one at another bitrate, pick it from the list there. The lists name the game, so you can compare like with like. If the resolution changed, it says so.
 
+<img src="docs/pc-compare.png" width="760" alt="Late frames fell from about 1% to 0.1% after lowering the bitrate from 300 to 180 Mbit/s">
+
 **Bitrates you've used** appears once you've played a game at two or more bitrates. It adds up late frames and pauses at each one, and names the smoothest if there's a clear winner. Each needs about 20 minutes of play first.
 
-**How did it feel?** Press **Good** or **Bad**, and add a short note such as "moved the adapter". Both are kept with the session and never change its result.
+<img src="docs/pc-bitrates.png" width="760" alt="A game played for 30 minutes at each of two bitrates. 180 Mbit/s had fewer late frames and pauses than 300">
 
-<img src="docs/pc-compare.png" width="760" alt="Late frames fell from about 1% to 0.1% after lowering the bitrate from 300 to 180 Mbit/s">
+**How did it feel?** Press **Good** or **Bad**, and add a short note such as "moved the adapter". Both are kept with the session and never change its result.
 
 ### See both sides together
 

@@ -29,7 +29,8 @@ for i in range(1, 61):
     kind, b = plan.get(i, ("wifi" if i % 3 else "game", random.choice([0, 0, 1, 2, 3])))
     W.append(dict(t=i * 15, len=15, frames=1350, bad=b, out={}, by={kind: b} if b else {}, cause=kind if b else "", start=i == 1,
                   pc=dict(cpu=random.randint(28, 46), ram=61, gpu=99 if kind == "gpu" else random.randint(71, 86), vram=74, gpuTemp=66)))
-json.dump([dict(when=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(start)), secs=900, hz=90, bitrate=300, auto=0, ping=2.4, windows=W, frames=59 * 1350, bad=sum(w["bad"] for w in W[1:]),
+json.dump([dict(when=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(start)), secs=900, hz=90, bitrate=300, auto=0, ping=2.4, game="Moon Orchard", windows=W,
+                marks=[dict(t=0, to=21, kind="menu"), dict(t=24, to=24, kind="start", name="Moon Orchard"), dict(t=24, to=31, kind="load"), dict(t=574, to=579, kind="load")], frames=59 * 1350, bad=sum(w["bad"] for w in W[1:]),
                 hiccups=[dict(t=t, ms=ms, ping=3, kind="hiccup", pc=dict(cpu=38, ram=61, gpu=80, vram=74, gpuTemp=66)) for t, ms in pauses])], open(D + "/sessions.json", "w"))
 # the same stream seen from the headset, whose clock is 2.6 s ahead: scans at three pauses, a signal dip at one
 begin, ahead = 25, 2.6; rows = []; faults = []
