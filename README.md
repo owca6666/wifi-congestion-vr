@@ -16,7 +16,7 @@ See the Wi-Fi around you in VR, map it across your room, and find out why your P
 | **Fix** | Plain advice on what to change on your router and headset |
 | **Map** | Your signal and latency across the room, with the best spot to play marked |
 | **Compare** | Before and after you move your router or change its channel |
-| **Stream** | Whether other networks share your PC adapter's channel, and a quieter one to try |
+| **Stream** | A quick check before you play, and whether other networks share your PC adapter's channel |
 | **Diagnose** | The most likely cause of each stutter while streaming from your PC, with an optional [Windows app](#windows-app) for the PC's side |
 
 ## Install
@@ -72,6 +72,8 @@ To compare with a map from an earlier session, stand where you stood when you sa
 ### Check your PC streaming link
 
 **PC link** shows whether other networks share the channels your headset uses to talk to its PC adapter, and compares the 6 GHz channels it could use instead. You make the change in the Frame's own settings (Settings > Remote Play > Wireless Streaming Adapter), and the app shows the steps.
+
+Before you play, press **Check my setup** there. It checks the signal, the channel and whether the headset is downloading something, then says **Ready** or names the one thing to fix.
 
 ### Find out why streaming stutters
 

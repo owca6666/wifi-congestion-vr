@@ -8,7 +8,7 @@ if you press Update now.
 import argparse, bisect, glob, ipaddress, json, os, re, shutil, signal, socket, statistics, subprocess, sys, tempfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.14"
+VERSION = "1.15"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
@@ -21,6 +21,7 @@ CHROMIUM = "org.chromium.Chromium"
 SCAN_EVERY = 30      # seconds between scans
 LAG_IDLE = 3         # stop measuring lag when the page has not asked for this long
 IDLE_AFTER = 10      # stop scanning when the page has not asked for this long
+CHECK_SECS = 4       # how long Check my setup listens for
 
 
 def run(cmd, timeout=10):
@@ -1024,6 +1025,7 @@ class Scanner:
         self.updates = self.recorder = None
         self.quit = threading.Event()   # set by the Quit app button
         self.stream, self.streaming, self.devices, self.looked = StreamWatch(), None, {}, None
+        self.checking = threading.Lock()
         self.auto = bool(load_json("settings.json", {}).get("autorec"))    # record every PC stream
         self.taken, self.seen_pc = False, -1e9      # this stream has had its recording; when it was last seen
 
@@ -1198,6 +1200,38 @@ class Scanner:
             s["recording"] = self.recorder.on
         return s
 
+    def check(self):
+        """Readings for Check my setup. The page judges them, next to what the last scan heard."""
+        with self.checking:
+            pc = self.pc_link()
+            try:
+                home = self.state["iface"] or self.interface()
+            except RuntimeError:
+                home = None
+            with self.lock:
+                self.state = dict(self.state, pc=pc, iface=home)
+            devs = {"pc": pc["iface"] if pc else None, "home": home}
+            count = lambda: {k: Recorder._bytes(d) if d else None for k, d in devs.items()}
+            was, begin, near, wifi = count(), time.monotonic(), [], []
+            for _ in range(CHECK_SECS):
+                time.sleep(1)
+                code, out, _err = run(["iw", "dev", devs["pc"], "station", "dump"], 3) if pc else (1, "", "")
+                near.append(None if code else station_signal(out))
+                link = self.link()
+                wifi.append(link["dbm"] if link else None)
+            now, secs = count(), time.monotonic() - begin
+            mbit = {k: None if was[k] is None or now[k] is None or now[k] < was[k] else round((now[k] - was[k]) * 8 / 1e6 / secs, 1) for k in devs}
+            mid = lambda vals: statistics.median_low([v for v in vals if v is not None] or [None])
+            # Scan only if the last one is old, and never while something is being streamed or recorded.
+            quiet = not (self.streaming or (self.recorder and self.recorder.on)) and all((mbit[k] or 0) < StreamWatch.RULES[k][0] for k in mbit)
+            if quiet and (not self.last_scan or time.monotonic() - self.last_scan > 60):
+                tried, end = self.last_try, time.monotonic() + 60
+                self.want = True
+                self.wake.set()
+                while self.last_try == tried and time.monotonic() < end:
+                    time.sleep(0.1)
+            return dict(mbit, near=mid(near), wifi=mid(wifi))
+
     def link(self):
         """Live signal of the connected network. Cheap, and does not start a scan."""
         at, val = self.link_cache
@@ -1276,6 +1310,8 @@ def make_handler(scanner, port):
                 scanner.set_auto(self.path.endswith("on"))
             elif self.path == "/api/updates/install":
                 scanner.updates.install()
+            elif self.path == "/api/check":
+                return self.reply(200, scanner.check())
             elif self.path == "/api/quit":
                 scanner.taken = True        # don't start another one on the way out
                 scanner.recorder.stop()

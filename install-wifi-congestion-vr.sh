@@ -175,7 +175,7 @@ if you press Update now.
 import argparse, bisect, glob, ipaddress, json, os, re, shutil, signal, socket, statistics, subprocess, sys, tempfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.14"
+VERSION = "1.15"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
@@ -188,6 +188,7 @@ CHROMIUM = "org.chromium.Chromium"
 SCAN_EVERY = 30      # seconds between scans
 LAG_IDLE = 3         # stop measuring lag when the page has not asked for this long
 IDLE_AFTER = 10      # stop scanning when the page has not asked for this long
+CHECK_SECS = 4       # how long Check my setup listens for
 
 
 def run(cmd, timeout=10):
@@ -1191,6 +1192,7 @@ class Scanner:
         self.updates = self.recorder = None
         self.quit = threading.Event()   # set by the Quit app button
         self.stream, self.streaming, self.devices, self.looked = StreamWatch(), None, {}, None
+        self.checking = threading.Lock()
         self.auto = bool(load_json("settings.json", {}).get("autorec"))    # record every PC stream
         self.taken, self.seen_pc = False, -1e9      # this stream has had its recording; when it was last seen
 
@@ -1365,6 +1367,38 @@ class Scanner:
             s["recording"] = self.recorder.on
         return s
 
+    def check(self):
+        """Readings for Check my setup. The page judges them, next to what the last scan heard."""
+        with self.checking:
+            pc = self.pc_link()
+            try:
+                home = self.state["iface"] or self.interface()
+            except RuntimeError:
+                home = None
+            with self.lock:
+                self.state = dict(self.state, pc=pc, iface=home)
+            devs = {"pc": pc["iface"] if pc else None, "home": home}
+            count = lambda: {k: Recorder._bytes(d) if d else None for k, d in devs.items()}
+            was, begin, near, wifi = count(), time.monotonic(), [], []
+            for _ in range(CHECK_SECS):
+                time.sleep(1)
+                code, out, _err = run(["iw", "dev", devs["pc"], "station", "dump"], 3) if pc else (1, "", "")
+                near.append(None if code else station_signal(out))
+                link = self.link()
+                wifi.append(link["dbm"] if link else None)
+            now, secs = count(), time.monotonic() - begin
+            mbit = {k: None if was[k] is None or now[k] is None or now[k] < was[k] else round((now[k] - was[k]) * 8 / 1e6 / secs, 1) for k in devs}
+            mid = lambda vals: statistics.median_low([v for v in vals if v is not None] or [None])
+            # Scan only if the last one is old, and never while something is being streamed or recorded.
+            quiet = not (self.streaming or (self.recorder and self.recorder.on)) and all((mbit[k] or 0) < StreamWatch.RULES[k][0] for k in mbit)
+            if quiet and (not self.last_scan or time.monotonic() - self.last_scan > 60):
+                tried, end = self.last_try, time.monotonic() + 60
+                self.want = True
+                self.wake.set()
+                while self.last_try == tried and time.monotonic() < end:
+                    time.sleep(0.1)
+            return dict(mbit, near=mid(near), wifi=mid(wifi))
+
     def link(self):
         """Live signal of the connected network. Cheap, and does not start a scan."""
         at, val = self.link_cache
@@ -1443,6 +1477,8 @@ def make_handler(scanner, port):
                 scanner.set_auto(self.path.endswith("on"))
             elif self.path == "/api/updates/install":
                 scanner.updates.install()
+            elif self.path == "/api/check":
+                return self.reply(200, scanner.check())
             elif self.path == "/api/quit":
                 scanner.taken = True        # don't start another one on the way out
                 scanner.recorder.stop()
@@ -1766,6 +1802,35 @@ function fixes(){
   return out;
 }
 
+/* Check my setup: is anything likely to spoil a PC stream right now? Same limits as the rest of the app. */
+let chk=null;
+async function runCheck(){
+  tab="pc";page="check";if(chk&&chk.busy)return;
+  chk={busy:true};
+  try{
+    if(demo){await new Promise(r=>setTimeout(r,900));chk={pc:.3,home:.4,near:-46,wifi:-47}}
+    else{const c=await call("api/check",true);S=await call("api/state");chk=c}
+  }catch(e){chk={failed:true}}
+  rebuild();
+}
+function setup(){ // {bad: what to fix, most important first, rows: [name, reading, true good / false bad / null can't tell], sure, old}
+  const c=chk,pc=pcLink(),o=pcOptions(),bad=[],rows=[],on=!pc.off&&pc.p.connected!==0;let sure=true;
+  if(c.home==null){rows.push(["Downloads","Couldn't be read",null]);sure=false}
+  else{const busy=c.home>=15,v=c.home<1?"None":Math.round(c.home)+" Mbit/s";rows.push(["Downloads",busy?v+" over home Wi-Fi":c.home<1?v:v+", not enough to matter",!busy]);
+    if(busy)bad.push({t:"The headset is downloading something",how:"Pause downloads and updates on the headset before you play."+(c.pc>=10?" If there are none, try streaming with home Wi-Fi off.":on?"":" If it's your PC stream over home Wi-Fi, that's fine.")})}
+  const d=on?c.near:c.wifi,name=on?"PC adapter signal":"Home Wi-Fi signal";
+  if(d==null){rows.push([name,on?"The headset doesn't give a reading":"Not connected",null]);if(!on)sure=false}
+  else{const weak=d<-70;rows.push([name,d+" dBm, "+(weak?"weak":"good"),!weak]);
+    if(weak)bad.push(on?{t:"The PC adapter's signal is weak",how:"Put the adapter in the open, where it can see the headset, or play closer to it."}
+      :{t:"Your home Wi-Fi signal is weak here",how:"Move closer to your router, or use the Room map to find a better spot."})}
+  const heard=!S.error&&S.age!=null;
+  if(pc.off||!heard){rows.push(["PC channel",pc.off?"Can't tell, the PC link is off":"The Wi-Fi scan didn't work",null]);sure=false}
+  else{const l=o&&o.cur?o.cur.l:pc.l,better=!!(o&&o.move),move=better&&l>=.45; // a clear channel is fine to play on, even if another is clearer still
+    rows.push(["PC channel",pc.p.channel+", "+verdict(l).toLowerCase()+(better?". "+o.best.ch+" looks quieter":l>=.45&&o?", but the others are no better":""),!move]);
+    if(move)bad.push({t:"The PC link is on a busy channel",how:(pc.hits.length?"Shared with "+nameOf(pc.hits[0])+(pc.hits.length>1?" and "+(pc.hits.length-1)+" more":"")+". ":"")+"Channel "+o.best.ch+" looks quieter. Press PC channel for the steps."})}
+  return {bad,rows,sure,off:pc.off,old:!pc.off&&heard&&S.age>120?Math.round(S.age/60):0};
+}
+
 /* ---------- networking ---------- */
 async function call(path,post){
   const r=await fetch(path,{method:post?"POST":"GET",cache:"no-store"});
@@ -1814,6 +1879,7 @@ async function act(id){
   if(id.startsWith("page:"))page=id.slice(5);
   if(id.startsWith("pick:"))picked=+id.slice(5);
   if(id==="clear")tiles.clear();
+  if(id==="check")runCheck();
   if(id==="mprev"||id==="mnext"){const n=rec.moments.length;moment=(moment+(id==="mnext"?1:n-1))%n}
   if(id==="olderrec")older=(older+1)%rec.past.length;
   if(id==="report")try{if(!demo){await call("api/rec/report",true);notice="Saved a report and a PC app file to Downloads"}else notice="This is a preview, so that button does nothing here"}catch(e){notice="The report couldn't be saved"}
@@ -2226,6 +2292,19 @@ function drawRecorder(dim){
   }else wrap("Finds out why PC streaming stutters. Press Start recording, then play from your PC as usual and leave this app open in the background. When you come back, you'll see each stutter and what caused it. The app can also record every stream by itself: turn that on under More.",48,150,34,1090,dim);
   buttonRow(row,540);
 }
+function drawCheck(dim){
+  const row=[["page:","PC channel"],["check",chk&&chk.busy?"Checking…":"Check again"]];
+  if(!chk||chk.busy){text("Checking your setup",48,84,44,"#ffffff",600);wrap("This can take up to 20 seconds.",48,150,34,1090,dim)}
+  else if(chk.failed){text("The check didn't finish",48,84,44,"#ffffff",600);wrap("Try again in a moment.",48,150,34,1090,dim)}
+  else{
+    const {bad,rows,sure,off,old}=setup(),f=bad[0];
+    text(f?f.t:sure?"Ready":"Nothing to fix so far",48,84,44,f?"#f2b233":sure?"#5ef0c0":"#ffffff",600,1104);
+    wrap(f?f.how:sure?"Nothing here should get in the way of your stream.":off?"The PC link is off. To check its channel too, start streaming, then check again.":"Some of it couldn't be checked. Try again in a moment.",48,138,32,1104,"#eaf1f7");
+    rows.forEach(([k,v,ok],i)=>{const y=276+i*68;dx.fillStyle=ok==null?"#4a6480":ok?"#5ef0c0":"#f2b233";dx.beginPath();dx.roundRect(48,y-34,14,48,7);dx.fill();text(k,84,y,34,dim,400,380);text(v,480,y,34,"#ffffff",600,672)});
+    if(old)text("The channel reading is "+old+" minutes old, because scans wait during a stream.",48,490,28,dim,400,1104);
+  }
+  buttonRow(row,540);
+}
 function drawMore(dim){
   const u=S.update||{},row=(i,t,sub,id,b)=>{const y=70+i*152;text(t,48,y,38,"#ffffff",600);wrap(sub,48,y+44,30,700,dim);button(id,b,820,y-26,332,88)};
   row(0,"Network names","Swap real names for numbers, so screenshots and clips are safe to share.","names",hideNames?"Show names":"Hide names");
@@ -2274,6 +2353,7 @@ function buildDesk(){
   else if(tab==="pc"&&page==="recd"&&rec&&rec.moments&&rec.moments.length)drawMoment(dim);
   else if(tab==="pc"&&page==="reccmp"&&rec&&(rec.past||[]).length)drawRecCompare(dim);
   else if(tab==="pc"&&page.startsWith("rec"))drawRecorder(dim);
+  else if(tab==="pc"&&page==="check")drawCheck(dim);
   else if(noData){text("Can't scan for Wi-Fi",48,90,44,"#eaf1f7",600);wrap(S.error,48,150,32,1100,dim);if(!demo)buttonRow([["scan","Try again"],["demo","Show an example"]],540)}
   else if(!loaded||(!S.aps.length&&S.scanning))text("Scanning for networks. This takes up to 15 seconds.",48,90,34);
   else if(tab==="map")drawMap(dim);
@@ -2290,7 +2370,7 @@ function buildDesk(){
       if(o.move)["1. Steam Settings > Remote Play","2. Wireless Streaming Adapter","3. Advanced: set Channel to "+o.best.ch,"4. Restart the Steam Frame","5. Come back here to check it"].forEach((t,i)=>text(t,610,204+i*52,31,"#eaf1f7",400,550));
       else wrap("You don't need to change anything. If streaming still stutters, check that the adapter has a clear view of the headset.",610,204,32,530,dim);
     }
-    const row=[["page:rec","Stutter recorder"]];if(!demo)row.push(["scan",S.scanning?"Scanning…":"Scan now"]);buttonRow(row,540);
+    const row=[["check","Check my setup"],["page:rec","Stutter recorder"]];if(!demo)row.push(["scan",S.scanning?"Scanning…":"Scan now"]);buttonRow(row,540);
   }else if(page==="fix"){
     const f=fixes();text(f.length?"What to fix"+(f.length>1?", most important first":""):"Nothing needs fixing",48,84,44,f.length?"#ffffff":"#5ef0c0",600);
     if(!f.length)wrap("Your signal is good and your channels are about as quiet as they get here. If something still feels slow, try the stutter recorder under PC link.",48,150,34,1090,dim);

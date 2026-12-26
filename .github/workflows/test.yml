@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [recorder, autorec, steam_list, share, page, quit, pc_both, pc_updates, pc_compare]
+        test: [recorder, autorec, check, steam_list, share, page, quit, pc_both, pc_updates, pc_compare]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
