@@ -55,7 +55,7 @@ type Pace struct {
 	Own   []OwnSlow    `json:"own,omitempty"`
 }
 
-// OwnSlow is a moment when the game was slow and the stream carried on.
+// OwnSlow is a moment when the game was slow and the stream had no pause.
 type OwnSlow struct {
 	T float64 `json:"t"`
 	Work

@@ -43,7 +43,7 @@ try:
         g.select_option("#against", index=2); ck("too short to judge", "at least 5 minutes" in g.inner_text("#body") and cls() == 0)
         g.select_option("#against", index=1); g.select_option("#pick", index=1); g.wait_for_timeout(500)
         rep = g.evaluate("report(st.session)"); ck("how the game did at each pause", g.locator("td small").all_inner_texts() == ["Game kept up, 8 ms at most", "Game slow: graphics card took 24 ms"] and "Game slow: graphics card took 24 ms" in rep, g.locator("td small").all_inner_texts())
-        ck("sums up the frame times", all(x in y for y in (g.inner_text("#body"), rep) for x in ("At 90 Hz, the game has 11 ms for each frame. It kept up at 1 of 2 pauses", "It was slow at the other.", "one slow moment of its own, 31 ms at 5:02")), rep)
+        ck("sums up the frame times", all(x in y for y in (g.inner_text("#body"), rep) for x in ("At 90 Hz, the game has 11 ms for each frame. It kept up at 1 of 2 pauses", "It was slow at the other.", "one slow moment of its own, 31 ms at 5:02. That came from the game, not the Wi-Fi.")), rep)
         ck("draws the frame times", g.locator("svg[aria-label^='How long the game']").count() == 1 and g.locator("svg title", has_text="usually 6 ms, 31 ms at most").count() == 1)
         ck("kept for another session", "18 Dec" in table() and cls() == 2 and len(g.locator("#against option").all()) >= 2, table())
         g.select_option("#pick", index=2); g.wait_for_timeout(500); t = g.inner_text("#body")

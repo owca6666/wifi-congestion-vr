@@ -102,7 +102,7 @@ function paceText(s){
   else if(n&&!p.kept)L.push(n===1?"It was slow at the one pause, so the game may have caused it.":`It was slow at all ${n} pauses, so the game may have caused them.`);
   else if(n)L.push(`It kept up at ${p.kept} of ${n} pauses, so ${p.kept===1?"that one":"those"} came after the game, most likely on the Wi-Fi link. It was slow at the other${p.late>1?" "+p.late:""}.`);
   const o=p.own||[],top=o.reduce((a,b)=>b.ms>a.ms?b:a,o[0]);
-  if(top)L.push((o.length===1?"The game had one slow moment of its own":`The game had ${o.length} slow moments of its own`)+`, ${o.length===1?"":"up to "}${ms(top.ms)} at ${clock(top.t)}, while the stream carried on.`);
+  if(top)L.push((o.length===1?"The game had one slow moment of its own":`The game had ${o.length} slow moments of its own`)+`, ${o.length===1?"":"up to "}${ms(top.ms)} at ${clock(top.t)}. ${o.length===1?"That":"Those"} came from the game, not the Wi-Fi.`);
   return L.join(" ");
 }
 /* the game's frame times, on the same time scale as the chart above */
