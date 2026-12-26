@@ -35,6 +35,15 @@ def put(**kw):
 one("scan", "scan", put(SCAN=1, PC=60), ["abort"], sure=True)
 one("weak signal", "weak", put(PC_SIG=-74, PC=70), ["retry"], sure=True)
 one("slow link rate", "weak", put(RATE=300, PC=70), ["abort"])
+one("slow link rate, nothing lost", "pc", put(RATE=300, PC=70), sure=True)
+one("link rate falls because little is sent", "loss", put(RATE=24, PC=8), ["retry"], sure=True)
+rows = rec()
+for i in range(200, 204):
+    rows[i][s.PC], rows[i][s.PC_SIG] = 10, -64 if i == 202 else -47
+m = s.analyse(rows, [[201.5, "retry"]], True)["moments"]
+ck("one low second is not a weak signal", len(m) == 1 and m[0]["cause"] == "loss", m)
+ck("signal for the PC app is evened out", s.steadied([-50, -50, -66, -51, None, -49, -65, -66, -50]) == [-50, -50, -51, -51, None, -49, -65, -65, -50],
+   s.steadied([-50, -50, -66, -51, None, -49, -65, -66, -50]))
 one("busy channel", "busy", put(OTHERS=55, PC=80), ["abort"], sure=True)
 one("download", "download", put(HOME=90, PC=80), ["dropped"], sure=True)
 one("decoder", "decoder", put(), ["stuck"], sure=True)

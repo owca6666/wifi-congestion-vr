@@ -175,7 +175,7 @@ if you press Update now.
 import argparse, bisect, glob, ipaddress, json, os, re, shutil, signal, socket, statistics, subprocess, sys, tempfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.12"
+VERSION = "1.13"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
@@ -613,6 +613,15 @@ def usual(rows, col):
     return statistics.median(vals) if vals else None
 
 
+def steadied(vals):
+    """The signal jumps about from second to second, so take the middle of each three."""
+    out = []
+    for i, v in enumerate(vals):
+        near = [x for x in vals[max(0, i - 1):i + 2] if x is not None]
+        out.append(None if v is None else statistics.median_high(near))
+    return out
+
+
 def judge(e, norm, log, scan_share):
     """Most likely cause of one stutter, and whether the evidence is strong."""
     lost = e["abort"] + e["dropped"] + e["retry"]
@@ -621,8 +630,8 @@ def judge(e, norm, log, scan_share):
         return "scan", trouble and scan_share < 0.4
     if e["sig"] is not None and (e["sig"] < -70 or e["sig"] <= norm["sig"] - 8):
         return "weak", trouble
-    if e["rate"] is not None and norm["rate"] and e["rate"] <= 0.4 * norm["rate"]:
-        return "weak", bool(lost)
+    if lost and e["rate"] is not None and norm["rate"] and e["rate"] <= 0.4 * norm["rate"]:
+        return "weak", True
     if e["others"] is not None and e["others"] >= 35 and e["others"] >= norm["others"] + 15:
         return "busy", trouble
     if e["home"] is not None and e["home"] >= 30 and e["home"] >= 3 * (norm["home"] or 0):
@@ -688,7 +697,9 @@ def analyse(rows, faults=(), log=False):
                 vals = [r[col] for r in near if r[col] is not None]
                 return pick(vals) if vals else None
             hot = worst(HOT, max)
-            e = dict(count, speed=round(100 * min(speed[i:j + 1]) / bases[i]), sig=worst(sig, min), rate=worst(RATE, min),
+            # The link rate falls by itself when little is sent, so only look at it while video was flowing.
+            rates = [r[RATE] for r in near if r[RATE] is not None and (r[src] or 0) >= 0.4 * bases[i]]
+            e = dict(count, speed=round(100 * min(speed[i:j + 1]) / bases[i]), sig=worst(sig, statistics.median), rate=min(rates, default=None),
                      scan=any(r[SCAN] for r in near), others=worst(OTHERS, max), cpu=worst(CPU, max),
                      home=worst(HOME, max) if src == PC else None, hot=bool(hot and hot > (norm["hot"] or 0)),
                      gap=max((rows[k][GAP] for k in range(i, j + 1) if froze(k)), default=None))
@@ -779,9 +790,10 @@ def for_pc(when, rows, faults, info):
     Readings, times and causes only: no network names, addresses or serial numbers."""
     src, sig = (PC, PC_SIG) if info["source"] == "pc" else (HOME, HOME_SIG)
     rows = [list(r) + [None] * (11 - len(r)) for r in rows]
+    signal = steadied([r[sig] for r in rows])
     return {"kind": "wifi-congestion-recording", "format": 1, "version": VERSION, "when": round(when, 2),
             "source": info["source"], "channel": info.get("channel") or 0,
-            "rows": [[r[T], r[src], r[sig], r[SCAN], r[GAP], r[OTHERS], r[CPU], r[HOT]] for r in rows],
+            "rows": [[r[T], r[src], v, r[SCAN], r[GAP], r[OTHERS], r[CPU], r[HOT]] for r, v in zip(rows, signal)],
             "faults": [{"t": t, "kind": k} for t, k in faults],
             "moments": [{k: m[k] for k in ("t", "secs", "cause", "sure")} for m in info["moments"]]}
 
