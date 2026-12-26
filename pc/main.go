@@ -26,7 +26,7 @@ import (
 
 const (
 	appName = "Wi-Fi Congestion for PC"
-	version = "1.7.0"
+	version = "1.7.1"
 	port    = 47814
 	keep    = 100 // finished sessions to remember
 )
@@ -271,6 +271,7 @@ func (a *App) complete(s *Session) *Session {
 		}
 	}
 	markDrops(d, a.drops)
+	rest(d)
 	score(d)
 	return d
 }

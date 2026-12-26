@@ -117,7 +117,7 @@ Closing the window quits the app. It saves what it has recorded so far.
 
 ### What it shows
 
-**Moments to look at** lists each rough patch and noticeable pause, with its main cause and how busy your PC was at the time. It also says if the SteamVR menu was open, or the game was starting, loading or closing. The chart marks those too. If the headset restarts the stream, as it can when a game starts, the app says so and doesn't count it as a stutter. Pauses while the SteamVR menu was open are shown but don't affect the result, unless it was open for most of the stream, as when you only show your desktop.
+**Moments to look at** lists each rough patch and noticeable pause, with its main cause and how busy your PC was at the time. It also says if the SteamVR menu was open, or the game was starting, loading or closing. The chart marks those too. If the headset restarts the stream, as it can when a game starts, the app says so and doesn't count it as a stutter. Pauses while the SteamVR menu was open are shown but don't affect the result, unless it was open for most of the stream, as when you only show your desktop. Taking the headset off freezes the picture too, so pauses as it goes into standby and wakes up don't count either.
 
 <img src="docs/pc-moments.png" width="760" alt="A table of rough moments. Some were caused by the Wi-Fi link, others by the graphics card at 99%. Notes say when the SteamVR menu was open or the game was loading">
 

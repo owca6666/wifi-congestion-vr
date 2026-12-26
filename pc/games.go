@@ -19,7 +19,7 @@ import (
 type Mark struct {
 	T    float64 `json:"t"`
 	To   float64 `json:"to"`
-	Kind string  `json:"kind"` // "menu", "load" and "restart" last a while; "start" and "quit" are a game's
+	Kind string  `json:"kind"` // "menu", "load", "restart" and "standby" last a while; "start" and "quit" are a game's
 	Name string  `json:"name,omitempty"`
 }
 
@@ -30,6 +30,7 @@ type run struct {
 
 type Games struct {
 	runs  []run
+	rests []run // when the headset was in standby, as it is when you take it off
 	names map[string]string
 	log   tail
 }
@@ -43,6 +44,7 @@ type tail struct {
 var (
 	gameRe  = regexp.MustCompile(`^StartSceneApplicationTransitionFromProcess\( ?(\d+), (.*), ([^,]*?) ?\)`)
 	goneRe  = regexp.MustCompile(`^(?:Process (\d+): .*disconnect|Changing app type for (\d+): .*Transition from VRApplication_(?:OpenXR)?Scene to )`)
+	restRe  = regexp.MustCompile(`^0 - (entering|leaving) standby`) // 0 is the headset
 	steamRe = regexp.MustCompile(`^steam\.app\.(\d+)$`)
 	pathRe  = regexp.MustCompile(`"path"\s+"([^"]+)"`)
 	titleRe = regexp.MustCompile(`"name"\s+"([^"]+)"`)
@@ -52,6 +54,14 @@ func (g *Games) line(l string) {
 	at, msg, ok := stamp(l)
 	if !ok {
 		return
+	}
+	if x, m := restRe.FindStringSubmatch(msg), len(g.rests)-1; x != nil || startRe.MatchString(msg) {
+		resting := m >= 0 && g.rests[m].to.IsZero()
+		if x != nil && x[1] == "entering" && !resting {
+			g.rests = append(g.rests[max(0, len(g.rests)-499):], run{from: at})
+		} else if (x == nil || x[1] == "leaving") && resting {
+			g.rests[m].to = at
+		}
 	}
 	n := len(g.runs) - 1
 	open := n >= 0 && g.runs[n].to.IsZero()
@@ -178,6 +188,15 @@ func (g *Games) mark(s *Session) {
 		}
 		if !r.to.IsZero() && !r.to.After(end) {
 			s.Marks = append(s.Marks, Mark{in(r.to), in(r.to), "quit", r.name})
+		}
+	}
+	for _, r := range g.rests {
+		to := r.to
+		if to.IsZero() || to.After(end) {
+			to = end
+		}
+		if from := math.Max(0, in(r.from)); r.from.Before(end) && to.After(s.When) {
+			s.Marks = append(s.Marks, Mark{T: from, To: in(to), Kind: "standby"})
 		}
 	}
 	// With the game closed there is no picture either, but that isn't loading.

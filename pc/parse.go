@@ -61,7 +61,7 @@ type Session struct {
 	Headset *Headset  `json:"headset,omitempty"`
 	Game    string    `json:"game,omitempty"`
 	Marks   []Mark    `json:"marks,omitempty"`
-	Skipped bool      `json:"skipped,omitempty"` // something rough was left out of the result, as the SteamVR menu was open
+	Skipped bool      `json:"skipped,omitempty"` // something rough was left out of the result, as the SteamVR menu was open or the headset was off
 	Res     string    `json:"res,omitempty"`     // the resolution SteamVR asked the game for, per eye
 	Note    string    `json:"note,omitempty"`    // written by the user
 	Feel    string    `json:"feel,omitempty"`    // what the user said: "good", "bad" or nothing. It never changes the result
@@ -585,10 +585,31 @@ func foldResets(all []Hiccup) []Hiccup {
 	return out
 }
 
+// restSecs is how long before and after standby the picture can already be frozen.
+const restSecs = 2
+
+func (m Mark) resting(from, to float64) bool {
+	return m.Kind == "standby" && m.T-restSecs < to && m.To+restSecs > from
+}
+
+// rest leaves out the 15-second stretches in which the headset went into standby or woke up. SteamVR
+// freezes the picture when you take the headset off, and nobody is looking then.
+func rest(s *Session) {
+	for _, m := range s.Marks {
+		for i := range s.Windows {
+			if w := &s.Windows[i]; !w.Start && m.resting(w.T-w.Len, w.T) {
+				w.Start = true
+				s.Frames -= w.Frames
+				s.Bad -= w.Bad
+			}
+		}
+	}
+}
+
 // menuTime tells which pauses and which 15-second stretches came while the SteamVR menu was open.
 // Nobody is playing then, so they don't affect the result. A lost connection always does. If the menu
 // was open for half the stream or more, it was the stream, as when only the desktop is shown, so
-// everything counts.
+// everything counts. Pauses as the headset goes into standby or wakes up are left out too.
 func menuTime(s *Session) (func(Hiccup) bool, func(Window) bool) {
 	open := func(from, to float64) float64 {
 		sum := 0.0
@@ -602,6 +623,9 @@ func menuTime(s *Session) (func(Hiccup) bool, func(Window) bool) {
 	brief := open(0, s.Secs) < s.Secs/2
 	pause := func(h Hiccup) bool {
 		for _, m := range s.Marks {
+			if h.Kind != "lost" && m.resting(h.T, h.T) {
+				return true
+			}
 			if brief && h.Kind != "lost" && m.Kind == "menu" && m.T <= h.T && m.To >= h.T-1 {
 				return true
 			}

@@ -140,6 +140,46 @@ func TestMenuNotCounted(t *testing.T) {
 	}
 }
 
+// Taking the headset off freezes the picture. This follows a real log.
+func TestStandby(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	win := at(75, "[ProblemAttribution] 1800 frames, outcomes:")
+	x := at(69.4, "THROTTLE EVENT: 308281") + at(69.7, "THROTTLE EVENT: 308355") + at(70.2, "Bad link event: d=810.0 ms 350.0 mbit/s -> 350.0 mbit/s, ping 0.7 ms, holdoff 3, auto 0") +
+		at(75, "[ProblemAttribution] 1800 frames, outcomes: NotEncoded 174") + at(75, "[ProblemAttribution]   NotEncoded (174) with: Holdoff 174")
+	in := func(more string, rests ...string) *Session {
+		a := &App{parser: parse(strings.Replace(session(600), win, x+more, 1) + at(601, "Connection inactive at 600"))}
+		for _, l := range rests {
+			a.games.line(strings.TrimSpace(l))
+		}
+		return a.complete(a.parser.Sessions[0])
+	}
+	off, on := at(70, "0 - entering standby"), at(72.3, "0 - leaving standby")
+	s := in("", off, on, on)
+	if len(s.Marks) != 1 || !has(s, "standby", 69, 71.3) || s.Verdict != "smooth" || s.Felt != 0 || s.Bad != 0 || !s.Skipped || len(s.Hiccups) != 3 || !s.Windows[4].Start || s.Windows[3].Start || s.Windows[5].Start {
+		t.Errorf("%s, felt %d, bad %d, %+v %+v", s.Verdict, s.Felt, s.Bad, s.Marks, s.Hiccups)
+	}
+	before := s.Frames
+	if rest(s); s.Frames != before {
+		t.Error("left out twice")
+	}
+	if s = in("", at(70, "3 - entering standby"), at(72, "3 - leaving standby")); s.Verdict == "smooth" || s.Felt != 3 || len(s.Marks) != 0 {
+		t.Errorf("a controller asleep: %s, felt %d %+v", s.Verdict, s.Felt, s.Marks)
+	}
+	if s = in(at(300, "Bad link event: d=90 ms 350.0 mbit/s -> 350.0 mbit/s, ping 2 ms, holdoff 1, auto 0"), off, on); s.Felt != 1 {
+		t.Errorf("a pause at another time counts: felt %d", s.Felt)
+	}
+	if s = in(at(76, "Connection inactive at 76")+at(80, "Connection active at 80"), off, at(82, "0 - leaving standby")); s.Felt != 1 || s.Verdict == "smooth" {
+		t.Errorf("a lost connection counts: %s, felt %d", s.Verdict, s.Felt)
+	}
+	if s = in("", off); !has(s, "standby", 69, 600) {
+		t.Errorf("still off at the end: %+v", s.Marks)
+	}
+	if s = in("", off, at(90, "vrserver 2.19.7 startup with PID=2")); !has(s, "standby", 69, 89) {
+		t.Errorf("SteamVR restarted: %+v", s.Marks)
+	}
+}
+
 // Sessions saved by an older version get their marks while SteamVR still has its logs.
 func TestMarksAddedLater(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())

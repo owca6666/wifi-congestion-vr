@@ -78,6 +78,17 @@ for x in rows:
     x[s.GAP] = 400
 ck("counters that update slowly are not freezes", not s.analyse(rows, [], True)["moments"])
 ck("old recordings still open", len(s.analyse([x[:6] for x in rec()])["buckets"]) == 220 and s.analyse([])["moments"] == [])
+# a real one: a still desktop sent over both links, and 20 seconds of downloading over home Wi-Fi
+both = [[i + 1.0, 3.4, 600.0 if 60 <= i < 80 else 3.4, -50, -44, 0, 50, 1200, None, 20, 0] for i in range(170)]
+got = s.analyse(both, [], True)
+ck("a download doesn't change the link", got["source"] == "pc" and got["norm"]["sig"] == -50, (got["source"], got["norm"]))
+ck("a still desktop is a stream", got["typical"] == 3 and got["stream"] == 170 and not got["moments"], (got["typical"], got["stream"]))
+ck("the PC gets the right link", s.for_pc(1.8e9, both, [], got)["source"] == "pc" and s.for_pc(1.8e9, both, [], got)["rows"][70][1:3] == [3.4, -50])
+home = [[i + 1.0, 0.3, 150.0, None, -50, 0, 16, None, 9, 45, 0] for i in range(170)]
+got = s.analyse(home, [], True)
+ck("a stream over home Wi-Fi", got["source"] == "home" and got["typical"] == 150, got["source"])
+ck("no stream, only a download", s.analyse([[i + 1.0, 0.3, 90.0 if i < 20 else 0.1, None, -50, 0, 16, None, 9, 45, 0] for i in range(170)], [], True)["source"] == "home")
+ck("an idle link isn't a stream", s.analyse([[i + 1.0, 0.7, 0.1, -50, -50, 0, 50, None, 9, 5, 0] for i in range(170)], [], True)["typical"] is None)
 ck("nothing streaming", not s.analyse([[i, None, .1, None, -50, 0, None, None, None, 5, None] for i in range(60)], [[30, "abort"]], True)["moments"])
 rows = rec(10800)
 t = time.time()

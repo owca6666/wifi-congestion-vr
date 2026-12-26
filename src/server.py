@@ -8,7 +8,7 @@ if you press Update now.
 import argparse, bisect, glob, ipaddress, json, os, re, shutil, signal, socket, statistics, subprocess, sys, tempfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.15"
+VERSION = "1.16"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
@@ -456,6 +456,15 @@ def steadied(vals):
     return out
 
 
+def carrier(rows):
+    """Which link carried the stream. Go by the usual second, as one big download over home Wi-Fi can
+    outweigh the whole stream. If both did, it's the PC adapter: SteamVR can send the video over both."""
+    least = StreamWatch.RULES["pc"][0]
+    busy = [r for r in rows if max(r[PC] or 0, r[HOME] or 0) >= least]
+    pc, home = (statistics.median([r[k] or 0 for r in busy]) if busy else 0 for k in (PC, HOME))
+    return PC if pc >= min(least, home) else HOME
+
+
 def judge(e, norm, log, scan_share):
     """Most likely cause of one stutter, and whether the evidence is strong."""
     lost = e["abort"] + e["dropped"] + e["retry"]
@@ -491,10 +500,13 @@ def analyse(rows, faults=(), log=False):
     if not rows:
         return empty
     rows = [list(r) + [None] * (11 - len(r)) for r in rows]
-    src = PC if sum(r[PC] or 0 for r in rows) >= sum(r[HOME] or 0 for r in rows) else HOME
+    src = carrier(rows)
     sig = PC_SIG if src == PC else HOME_SIG
     speed = [r[src] or 0 for r in rows]
     active = [r for r, v in zip(rows, speed) if v >= 10]
+    if len(active) < 5 and src == PC:   # a still desktop needs very little
+        active = [r for r, v in zip(rows, speed) if v >= StreamWatch.RULES["pc"][0]]
+        active = active if len(active) >= 5 else []
     norm = {"speed": usual(active, src), "sig": usual(active, sig), "gap": usual(active, GAP), "rate": usual(active, RATE),
             "others": usual(active, OTHERS), "cpu": usual(active, CPU), "hot": usual(active, HOT),
             "home": usual(active, HOME) if src == PC else None}
