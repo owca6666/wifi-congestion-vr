@@ -26,7 +26,7 @@ import (
 
 const (
 	appName = "Wi-Fi Congestion for PC"
-	version = "1.5.7"
+	version = "1.6.0"
 	port    = 47814
 	keep    = 30 // finished sessions to remember
 )
@@ -49,6 +49,7 @@ type App struct {
 	viewers int
 	leave   time.Time // when to quit if no window comes back
 	quit    chan struct{}
+	games   Games
 	recs    []*Recording // opened headset recordings, newest first
 	quiet   bool         // started by SteamVR, with no window opened since
 	vrSeen  time.Time    // when SteamVR was last found running
@@ -78,16 +79,19 @@ func (a *App) findLog() string {
 	return best
 }
 
-func feed(p *Parser, data []byte) []byte {
+// eachLine hands over the whole lines, and returns the start of one that isn't finished yet.
+func eachLine(data []byte, use func(string)) []byte {
 	for {
 		i := bytes.IndexByte(data, '\n')
 		if i < 0 {
 			return append([]byte(nil), data...)
 		}
-		p.Line(string(data[:i]))
+		use(string(data[:i]))
 		data = data[i+1:]
 	}
 }
+
+func feed(p *Parser, data []byte) []byte { return eachLine(data, p.Line) }
 
 // poll reads whatever SteamVR has added since last time.
 func (a *App) poll() {
@@ -110,6 +114,7 @@ func (a *App) poll() {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.games.read(filepath.Join(filepath.Dir(path), "vrserver.txt"))
 	if path != a.path || st.Size() < a.pos || !bytes.HasPrefix(head, a.head) {
 		a.keepFinished(true)
 		a.parser, a.pos, a.part, a.path = &Parser{}, 0, nil, path
@@ -164,6 +169,8 @@ func (a *App) keepFinished(all bool) {
 				// It went on after a dropout, or an older version joined two streams into one.
 				if math.Abs(done.Secs-o.Secs) > 0.5 {
 					a.saved[i], changed = done, true
+				} else if (o.Game == "" && done.Game != "") || len(done.Marks) > len(o.Marks) {
+					o.Game, o.Marks, changed = done.Game, done.Marks, true // saved by an older version
 				}
 			}
 		}
@@ -243,6 +250,12 @@ func (a *App) complete(s *Session) *Session {
 			}
 		}
 	}
+	a.games.mark(d)
+	for _, o := range a.saved { // SteamVR's main log may be gone by now
+		if d.Game == "" && o.Game != "" && o.When.Equal(d.When) {
+			d.Game, d.Marks = o.Game, o.Marks
+		}
+	}
 	markDrops(d, a.drops)
 	score(d)
 	return d
@@ -289,7 +302,7 @@ func (a *App) streaming() bool {
 }
 
 func brief(s *Session) *Brief {
-	b := &Brief{When: s.When, Secs: s.Secs, BadPct: badPct(s), Per10: per10(s), Bitrate: s.Bitrate}
+	b := &Brief{When: s.When, Secs: s.Secs, BadPct: badPct(s), Per10: per10(s), Bitrate: s.Bitrate, Game: s.Game}
 	if len(s.Causes) > 0 {
 		b.Cause = s.Causes[0].Cause
 	}
@@ -611,6 +624,7 @@ func main() {
 		if f, err := openShared(filepath.Join(d, "logs", "driver_vrlink.previous.txt")); err == nil {
 			data, _ := io.ReadAll(io.LimitReader(f, 64<<20))
 			f.Close()
+			a.games.read(filepath.Join(d, "logs", "vrserver.previous.txt"))
 			feed(a.parser, append(data, '\n'))
 			a.keepFinished(true)
 			a.parser = &Parser{}

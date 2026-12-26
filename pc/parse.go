@@ -59,6 +59,8 @@ type Session struct {
 	Causes  []Share   `json:"causes"`
 	Felt    int       `json:"felt"`
 	Headset *Headset  `json:"headset,omitempty"`
+	Game    string    `json:"game,omitempty"`
+	Marks   []Mark    `json:"marks,omitempty"`
 }
 
 type Share struct {
@@ -78,6 +80,7 @@ type Brief struct {
 	Per10   float64   `json:"per10"`
 	Bitrate float64   `json:"bitrate"`
 	Cause   string    `json:"cause"`
+	Game    string    `json:"game,omitempty"`
 }
 
 // Load is what the PC was doing at one moment. Missing readings are -1.
@@ -144,18 +147,24 @@ type Parser struct {
 	pings    []float64
 	ended    time.Time
 	last     time.Time
+	open     map[string]bool // the SteamVR menu, or a game that has stopped drawing
 }
 
-func (p *Parser) Line(line string) {
+// stamp splits a line of any SteamVR log into its time and its message.
+func stamp(line string) (at time.Time, msg string, ok bool) {
 	m := lineRe.FindStringSubmatch(strings.TrimRight(line, "\r\n"))
 	if m == nil {
 		return
 	}
 	at, err := time.ParseInLocation("Jan _2 2006 15:04:05.999999", m[1], time.Local)
-	if err != nil {
+	return at, m[2], err == nil
+}
+
+func (p *Parser) Line(line string) {
+	at, msg, ok := stamp(line)
+	if !ok {
 		return
 	}
-	msg := m[2]
 	if strings.HasPrefix(strings.TrimPrefix(msg, "//"), "====") {
 		return // drawn above each start of SteamVR, so not part of the stream before it
 	}
@@ -169,7 +178,7 @@ func (p *Parser) Line(line string) {
 			if s := p.cur; s != nil {
 				p.end(s.When.Add(time.Duration(s.Secs * float64(time.Second))))
 			}
-			p.ended, p.version = time.Time{}, x[1]
+			p.ended, p.version, p.open = time.Time{}, x[1], nil
 		}
 		return
 	case strings.HasPrefix(msg, "Using adapter"):
@@ -181,6 +190,21 @@ func (p *Parser) Line(line string) {
 		if x := hzRe.FindStringSubmatch(msg); x != nil {
 			p.hz = num(x[1])
 		}
+		return
+	case strings.HasPrefix(msg, "received VTE_DRIVER_SYSTEM_FLAGS "):
+		// Three switches from the headset. In our tests the second was the SteamVR menu. The first
+		// without it came as a game stopped drawing, which most do while they load.
+		if f := strings.Fields(msg)[2:]; len(f) == 3 {
+			p.span(at, "menu", f[1] == "1")
+			if f[1] == "1" {
+				p.span(at, "load", false)
+			} else if f[0] == "1" {
+				p.span(at, "load", true)
+			}
+		}
+		return
+	case strings.HasSuffix(msg, "client room view disabled"): // the game is drawing again
+		p.span(at, "load", false)
 		return
 	case strings.HasPrefix(msg, "SVLServer::Shutdown()"):
 		p.end(at) // SteamVR doesn't always say that the connection ended
@@ -197,6 +221,12 @@ func (p *Parser) Line(line string) {
 			p.cur = &Session{When: at, Live: true, Version: p.version, GPU: p.gpu, Hz: math.Round(p.hz), Auto: -1}
 			p.pings = nil
 			p.Sessions = append(p.Sessions, p.cur)
+		}
+		for _, k := range []string{"menu", "load"} {
+			if p.open[k] {
+				p.open[k] = false
+				p.span(at, k, true)
+			}
 		}
 		return
 	}
@@ -333,10 +363,39 @@ func (p *Parser) add(at time.Time, h Hiccup) {
 	p.cur.Hiccups = append(p.cur.Hiccups, h)
 }
 
+// span notes when something starts or stops lasting.
+func (p *Parser) span(at time.Time, kind string, on bool) {
+	if p.open == nil {
+		p.open = map[string]bool{}
+	}
+	if p.open[kind] == on {
+		return
+	}
+	p.open[kind] = on
+	if p.cur == nil {
+		return
+	}
+	t := round1(at.Sub(p.cur.When).Seconds())
+	if on {
+		p.cur.Marks = append(p.cur.Marks, Mark{T: t, To: -1, Kind: kind})
+		return
+	}
+	for i := range p.cur.Marks {
+		if m := &p.cur.Marks[i]; m.Kind == kind && m.To < 0 {
+			m.To = t
+		}
+	}
+}
+
 func (p *Parser) end(at time.Time) {
 	if s := p.cur; s != nil {
 		s.Live = false
 		s.Secs = at.Sub(s.When).Seconds()
+		for i := range s.Marks {
+			if s.Marks[i].To < 0 {
+				s.Marks[i].To = round1(s.Secs)
+			}
+		}
 		p.ended = at
 		p.cur = nil
 	}
@@ -353,6 +412,12 @@ func finish(in *Session, loads []Load) *Session {
 			continue
 		}
 		s.Hiccups = append(s.Hiccups, h)
+	}
+	s.Marks = append([]Mark{}, in.Marks...)
+	for i := range s.Marks {
+		if s.Marks[i].To < 0 { // still going on
+			s.Marks[i].To = round1(s.Secs)
+		}
 	}
 	s.Loads = nil
 	for _, l := range loads {
@@ -399,6 +464,9 @@ func finish(in *Session, loads []Load) *Session {
 
 // Shorter pauses than this are mostly hidden by the headset, which redraws the last picture.
 const feltMs = 50
+
+// In a stream shorter than this many seconds, one burst weighs too much to change the bitrate for.
+const shortSecs = 120
 
 // A 15-second stretch with this share of bad frames is rough enough to point out.
 const roughPct = 3
@@ -553,6 +621,9 @@ func judge(s *Session) {
 				if lost && (s.Auto != 0 || s.Bitrate < 150) {
 					add("Try another PC channel", "The Wi-Fi link had hiccups too. PC link in the headset app shows how busy each channel is.")
 				} else if s.Auto == 0 && s.Bitrate >= 150 {
+					if s.Secs < shortSecs {
+						return
+					}
 					add("Try a lower bitrate", "It's fixed at "+strconv.Itoa(int(s.Bitrate))+" Mbit/s and doesn't drop when the connection struggles. Try "+strconv.Itoa(int(math.Round(s.Bitrate*0.6/10)*10))+", or automatic if you have that option.")
 				} else {
 					add("The Wi-Fi link had hiccups", "Put the adapter in the open where it can see the headset, and try another PC channel.")

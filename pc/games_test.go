@@ -1,0 +1,120 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func has(s *Session, kind string, t, to float64) bool {
+	for _, m := range s.Marks {
+		if m.Kind == kind && m.T == t && m.To == to {
+			return true
+		}
+	}
+	return false
+}
+
+// The second flag is the SteamVR menu. Without it, the first says the game has stopped drawing.
+func TestMenuMarks(t *testing.T) {
+	const flags = "received VTE_DRIVER_SYSTEM_FLAGS "
+	x := at(0, "vrserver 2.19.7 startup with PID=1") + at(0.5, flags+"1 1 1") + at(1, "Connection active at 1.3") + at(1.2, flags+"1 1 1") +
+		at(6, flags+"0 0 0") + at(20, flags+"1 0 1") + at(20.1, flags+"0 0 0") + at(20.6, "driver_vrlink: client room view disabled") +
+		at(30, "[ProblemAttribution] 1800 frames, outcomes:") + at(40, flags+"1 1 1") + at(50, "Connection inactive at 49")
+	s := finish(parse(x).Sessions[0], nil)
+	if len(s.Marks) != 3 || !has(s, "menu", 0, 5) || !has(s, "load", 19, 19.6) || !has(s, "menu", 39, 49) {
+		t.Errorf("%+v", s.Marks)
+	}
+	// it stays open through a dropout, but not through a restart
+	s = finish(parse(x + at(55, "Connection active at 55") + at(60, flags+"0 0 0") + at(65, "Connection inactive at 65")).Sessions[0], nil)
+	if !has(s, "menu", 54, 59) {
+		t.Errorf("%+v", s.Marks)
+	}
+	p := parse(x + at(55, "vrserver 2.19.7 startup with PID=2") + at(56, "Connection active at 1") + at(70, "Connection inactive at 14"))
+	if s = finish(p.Sessions[1], nil); len(s.Marks) != 0 {
+		t.Errorf("%+v", s.Marks)
+	}
+}
+
+func TestGames(t *testing.T) {
+	const exe = `C:\Users\someone\Games\Some Game, Deluxe.exe`
+	start := func(sec float64, pid, exe, key string) string {
+		return at(sec, "StartSceneApplicationTransitionFromProcess( "+pid+", "+exe+", "+key+")")
+	}
+	g := &Games{}
+	for _, l := range strings.Split(start(2, "9", `C:\x\steamtours.exe`, "openvr.tool.steamvr_environments")+
+		start(10, "5", exe, "steam.app.4000000001")+at(12, "Process 5: Some Game disconnected (Thread(0x1)")+start(12.1, "5", exe, "steam.app.4000000001")+
+		at(20, "Process 77: vrmonitor disconnected (Thread(0x1)")+
+		at(50, "Changing app type for 5: Some Game: Transition from VRApplication_OpenXRScene to VRApplication_OpenXRInstance")+
+		start(55, "6", "/opt/other/other", "local.other"), "\n") {
+		g.line(l)
+	}
+	s := &Session{When: base, Secs: 60, Marks: []Mark{{50.1, 54, "load", ""}, {30, 31, "load", ""}}}
+	g.mark(s)
+	if s.Game != "Some Game, Deluxe" || len(s.Marks) != 4 || !has(s, "start", 10, 10) || !has(s, "load", 30, 31) || !has(s, "quit", 50, 50) || !has(s, "start", 55, 55) {
+		t.Errorf("%q %+v", s.Game, s.Marks)
+	}
+	for _, m := range s.Marks {
+		if strings.ContainsAny(m.Name, `\/`) {
+			t.Error("a folder was kept", m.Name)
+		}
+	}
+	s = &Session{When: base.Add(time.Hour), Secs: 60}
+	if g.mark(s); s.Game != "other" || len(s.Marks) != 0 { // still running, started long ago
+		t.Errorf("%q %+v", s.Game, s.Marks)
+	}
+}
+
+func TestGamesFile(t *testing.T) {
+	f, g := filepath.Join(t.TempDir(), "vrserver.txt"), &Games{}
+	one := at(1, "vrserver 2.19.7 startup with PID=1") + at(5, `StartSceneApplicationTransitionFromProcess( 5, C:\a\One.exe, local.one)`)
+	os.WriteFile(f, []byte(one[:len(one)-20]), 0o600)
+	g.read(f)
+	os.WriteFile(f, []byte(one), 0o600)
+	g.read(f)
+	g.read(f)
+	if len(g.runs) != 1 || g.runs[0].name != "One" {
+		t.Fatalf("%+v", g.runs)
+	}
+	os.WriteFile(f, []byte(at(100, "vrserver 2.19.7 startup with PID=2")+at(105, `StartSceneApplicationTransitionFromProcess( 6, C:\a\Two.exe, local.two)`)), 0o600)
+	g.read(f)
+	if len(g.runs) != 2 || g.runs[0].to.IsZero() || g.runs[1].name != "Two" {
+		t.Errorf("%+v", g.runs)
+	}
+}
+
+// Sessions saved by an older version get their marks while SteamVR still has its logs.
+func TestMarksAddedLater(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	x := session(60) + at(61, "Connection inactive at 61")
+	old := finish(parse(x).Sessions[0], nil)
+	old.Windows[2].PC, old.Marks = &Load{GPU: 7}, nil
+	a := &App{saved: []*Session{old}, parser: parse(x)}
+	a.games.runs = []run{{"5", "One", base.Add(-time.Minute), base.Add(30 * time.Second)}}
+	a.keepFinished(false)
+	if s := a.saved[0]; len(a.saved) != 1 || s.Game != "One" || len(s.Marks) != 1 || s.Windows[2].PC == nil {
+		t.Fatalf("%+v", s)
+	}
+	a.games = Games{}
+	if d := a.complete(a.parser.Sessions[0]); d.Game != "One" || len(d.Marks) != 1 {
+		t.Errorf("lost once SteamVR's log is gone: %q %+v", d.Game, d.Marks)
+	}
+}
+
+// A single burst weighs too much in a minute to change the bitrate for.
+func TestShortStream(t *testing.T) {
+	for secs, tips := range map[int]int{60: 0, 600: 1} {
+		x := session(secs)
+		for s := 30; s <= secs; s += 15 {
+			w := at(float64(s), "[ProblemAttribution] 1800 frames, outcomes:")
+			x = strings.Replace(x, w, at(float64(s), "[ProblemAttribution] 1800 frames, outcomes: NotEncoded 40")+at(float64(s), "[ProblemAttribution]   NotEncoded (40) with: Holdoff 40"), 1)
+		}
+		s := finish(parse(x + at(float64(secs), "Link BW: Est 210.0 Mbit/s (auto: 0)") + at(float64(secs)+1, "Connection inactive at 1")).Sessions[0], nil)
+		if s.Verdict != "minor" || len(s.Advice) != tips {
+			t.Errorf("%d s: %s %+v", secs, s.Verdict, s.Advice)
+		}
+	}
+}

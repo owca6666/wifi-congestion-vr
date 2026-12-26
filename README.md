@@ -115,11 +115,11 @@ Closing the window quits the app. It saves what it has recorded so far.
 
 ### What it shows
 
-**Moments to look at** lists each rough patch and noticeable pause, with its main cause and how busy your PC was at the time.
+**Moments to look at** lists each rough patch and noticeable pause, with its main cause and how busy your PC was at the time. It also says if the SteamVR menu was open, or the game was starting, loading or closing. The chart marks those too.
 
 <img src="docs/pc-moments.png" width="760" alt="A table of rough moments. Some were caused by the Wi-Fi link, others by the graphics card at 99%">
 
-**Compared with the session before** shows whether your change helped. To compare with an older session, such as one at another bitrate, pick it from the list there.
+**Compared with the session before** shows whether your change helped. To compare with an older session, such as one at another bitrate, pick it from the list there. The lists name the game, so you can compare like with like.
 
 <img src="docs/pc-compare.png" width="760" alt="Late frames fell from about 1% to 0.1% after lowering the bitrate from 300 to 180 Mbit/s">
 
@@ -152,7 +152,7 @@ The app finds the right stream by its time, and lines up the two clocks if they 
 
 - It keeps your last 30 sessions. Pick an older one from the list at the top.
 - **Copy report** gives a summary that's safe to post: it has no network addresses or serial numbers. **Open a file** also reads a `driver_vrlink.txt` from someone else.
-- Its results come from SteamVR's own streaming log. It also notes how busy your processor, memory and graphics card are (NVIDIA cards only), and when the adapter loses the headset.
+- Its results come from SteamVR's own streaming log. It also notes how busy your processor, memory and graphics card are (NVIDIA cards only), and when the adapter loses the headset. SteamVR's main log tells it which game was running. Only the game's name is kept, and it's in the report too.
 - It needs no admin rights and sends nothing to the internet. It only talks to the headset, to fetch your recordings. The update check, at the top of the app, is off unless you turn it on, and only reads a version number from GitHub. The only setting it can change is **Start with SteamVR**, which is off until you turn it on. To remove the app, turn that off, quit it, then delete the `.exe` and the folder `%LOCALAPPDATA%\WifiCongestionPC`.
 
 ## The menu
@@ -194,7 +194,7 @@ The update check is off unless you turn it on. It downloads one version number f
 | `src/server.py` | Scanner (`nmcli`, `iw` and `ping`) and local web server, Python standard library only |
 | `src/index.html` | The VR scene, plain WebGL 2 and WebXR |
 | `build.sh` | Packs `src/` into `install-wifi-congestion-vr.sh`. Run it after every change |
-| `pc/` | The Windows app, in Go with only the standard library. `build-pc.sh` builds it |
+| `pc/` | The Windows app, in Go with only the standard library. `build-pc.sh` builds it, and `pc/res` draws its icon |
 | `test/` | Simulated `nmcli`, `iw`, `ip`, `ping` and `flatpak`, a page test with a simulated headset, and a test of the stutter diagnosis |
 | `.github/workflows/test.yml` | Runs all the tests on GitHub after each push |
 
