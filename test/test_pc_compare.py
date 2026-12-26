@@ -61,7 +61,7 @@ try:
         g.click("#feel-bad"); g.wait_for_selector("#feel-bad[aria-pressed=true]"); ck("bad is kept, and changes nothing else", g.evaluate("st.session.feel+st.session.verdict") == "badsmooth" and g.evaluate("document.activeElement.id") == "feel-bad")
         g.click("#feel-good"); g.wait_for_selector("#feel-good[aria-pressed=true]"); ck("only one at a time", g.locator("[aria-pressed=true]").count() == 1)
         g.fill("#note", "moved the <b>adapter</b>"); g.wait_for_timeout(2500); ck("not lost while typing", g.input_value("#note") == "moved the <b>adapter</b>" and g.evaluate("document.activeElement.id") == "note")
-        g.press("#note", "Enter"); g.wait_for_function("st.session.note"); g.wait_for_timeout(300)
+        g.press("#note", "Enter"); g.wait_for_timeout(1000)    # wait_for_function needs eval, which the page doesn't allow
         ck("the note is in the list", g.locator("#pick option").first.inner_text().endswith("Game A (moved the <b>adapter</b>)") and g.locator("#body b", has_text="adapter").count() == 0, g.locator("#pick option").first.inner_text())
         rep = g.evaluate("report(st.session)"); ck("the report has how it felt, not the note", "Felt: good" in rep and "adapter" not in rep, rep)
         disk = json.load(open(D + "/sessions.json"))[0]; ck("both are saved", (disk["note"], disk["feel"]) == ("moved the <b>adapter</b>", "good"), disk.get("note"))
