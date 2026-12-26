@@ -53,5 +53,6 @@ jobs:
           case "${{ matrix.test }}" in share|page) export PATH="$PWD/test/bin:$PATH" ;; esac
           cmd=(python3 -u "test/test_${{ matrix.test }}.py")
           if [ "${{ matrix.test }}" = quit ]; then cmd=(xvfb-run -a "${cmd[@]}"); fi
-          "${cmd[@]}" 2>&1 | tee "$RUNNER_TEMP/out.txt"
-          ! grep -E '^(FAIL|ERR)' "$RUNNER_TEMP/out.txt"
+          "${cmd[@]}" 2>&1 | tee "$RUNNER_TEMP/out.txt" || stopped=1
+          grep -E '^(FAIL|ERR)' "$RUNNER_TEMP/out.txt" | cut -c1-600 | sed 's/^/::error::/' || true    # shown on the run's page
+          [ -z "${stopped:-}" ] && ! grep -qE '^(FAIL|ERR)' "$RUNNER_TEMP/out.txt"
