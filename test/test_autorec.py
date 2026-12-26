@@ -23,7 +23,7 @@ flow = {"on": True, "total": 0, "at": time.monotonic()}
 
 def count(dev):
     now = time.monotonic()
-    flow["total"] += (now - flow["at"]) * (15e6 if flow["on"] else 0)
+    flow["total"] += (now - flow["at"]) * (0.75e6 if flow["on"] else 0)      # 6 Mbit/s: a still picture
     flow["at"] = now
     return int(flow["total"]) if dev == "wlanap" else 0
 

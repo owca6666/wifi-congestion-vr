@@ -121,6 +121,8 @@ def feed(kind, rates):
 got = feed("pc", [0] * 5 + [100] * 20 + [0] * 60)
 ck("notices a PC stream within 3 s", got[4] is None and got[7] == "pc", got)
 ck("waits through a short pause, then lets go", got[45] == "pc" and got[60] is None, got)
+ck("a still picture counts as streaming", all(x == "pc" for x in feed("pc", [0] * 5 + [6] * 200)[7:]))
+ck("ignores the idle PC link", not any(feed("pc", [.06] * 60)))
 ck("ignores one burst", not any(feed("pc", [0] * 5 + [80] + [0] * 20)))
 ck("ignores light home traffic", not any(feed("home", [5] * 60)))
 ck("notices heavy home traffic", feed("home", [40] * 20)[-1] == "home")
