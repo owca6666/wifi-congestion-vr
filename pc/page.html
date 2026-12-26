@@ -42,6 +42,7 @@ td.n{white-space:nowrap}
 #bar section>div{flex:1;min-width:0}#bar h2{font-size:15px;margin:0}#bar p{margin:2px 0 0;font-size:14px;line-height:1.4;color:var(--dim)}#bar p:empty{display:none}#bar .warn{color:var(--wifi)}#bar button,#bar .btn{flex:none}
 .chart svg+p{margin:18px 0 8px}
 .empty{max-width:62ch;padding:32px 0}
+.against{display:block;margin:0 0 10px;color:var(--dim);font-size:14px}.against select{display:block;max-width:100%;margin-top:4px}
 .better{color:var(--mint)}.worse{color:var(--wifi)}
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--ink);color:#0b111a;padding:10px 18px;border-radius:8px;font-weight:600}
 [hidden]{display:none!important}
@@ -67,11 +68,11 @@ const BECAUSE={wifi:"mostly because of the Wi-Fi link",game:"mostly because the 
 const VERDICT={waiting:"Waiting for the first readings",smooth:"Smooth. Nothing to fix.",minor:"Mostly smooth, with a few hiccups",noticeable:"Noticeable stutter",rough:"Rough"};
 /* what the headset can see, in its own words */
 const SAW={scan:["Scanning for Wi-Fi","while the headset was scanning for Wi-Fi"],weak:["Signal dropped","when the headset's signal dropped"],busy:["Busy channel","when other networks were busy on the channel"],
-  download:["Downloading","while the headset was downloading"],decoder:["Video decoder stuck","when the headset's video decoder got stuck"],hot:["Hot or overloaded","when the headset was hot or overloaded"],loss:["Brief interference","with good signal, so probably brief interference"]};
+  download:["Downloading","while the headset was downloading"],decoder:["Video decoder stuck","when the headset's video decoder got stuck"],hot:["Hot or overloaded","when the headset was hot or overloaded"],loss:["Wi-Fi hiccup","during a brief Wi-Fi hiccup"]};
 const css=v=>`var(--${v})`,clock=t=>Math.floor(t/60)+":"+String(Math.floor(t%60)).padStart(2,"0");
 const day=t=>new Date(t).toLocaleString(undefined,{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"});
 const pct=(a,b)=>b?100*a/b:0,one=v=>(Math.round(v*10)/10).toString();
-let st=null,opened=null,chosen="",key="";
+let st=null,opened=null,chosen="",against="",key="";    // against: the session to compare with, or empty for the one before
 function toast(t){$("toast").textContent=t;$("toast").hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>$("toast").hidden=true,3500)}
 function loadText(l){if(!l)return "";const a=[];if(l.gpu>=0)a.push("graphics "+l.gpu+"%");if(l.vram>=90)a.push("graphics memory "+l.vram+"%");if(l.cpu>=0)a.push("processor "+l.cpu+"%");if(l.ram>=90)a.push("memory "+l.ram+"%");return a.join(", ")}
 /* one list of things worth looking at: rough 15-second stretches, and hiccups you could have felt */
@@ -125,12 +126,17 @@ function chart(s,felt){
   for(let t=0;t<=end;t+=step)g.append(sv("text",{x:X(t),y:H-6,fill:"#a9bbcc","font-size":12,"text-anchor":t?"middle":"start"},clock(t)));
   return g;
 }
+/* the sessions before this one, and the one to compare it with */
+function earlier(s){const L=opened||!st?[]:st.sessions,i=L.findIndex(x=>x.when===s.when);return i<0?[]:L.slice(i+1)}
+const span=x=>day(x.when)+", "+Math.max(1,Math.round(x.secs/60))+" min",listed=x=>span(x)+(x.bitrate?", "+Math.round(x.bitrate)+" Mbit/s":"");
+let hold=0;     // drawing again would close the list, so wait while someone is choosing from it
 function draw(){
-  const s=opened?opened[0]:st&&st.session,b=$("body"),felt=st?st.feltMs:50,k=JSON.stringify([s,st&&st.log,st&&st.linked,st&&st.streaming,opened&&opened.length]);
+  if(Date.now()<hold&&$("against"))return;
+  const s=opened?opened[0]:st&&st.session,b=$("body"),felt=st?st.feltMs:50,k=JSON.stringify([s,st&&st.log,st&&st.linked,st&&st.streaming,opened&&opened.length,against]);
   const L=opened?opened.map((x,i)=>({id:"file"+i,when:x.when,secs:x.secs,verdict:x.verdict})):st?st.sessions:[];
   if(k===key)return;key=k;
   $("live").hidden=!(st&&st.streaming)||!!opened;$("copy").hidden=!s;
-  const p=$("pick");p.hidden=L.length<2&&!opened;p.replaceChildren(...L.map(x=>el("option",{value:x.id},(x.live?"Now: ":"")+day(x.when)+", "+Math.max(1,Math.round(x.secs/60))+" min")),...(opened?[el("option",{value:"back"},"Back to my sessions")]:[]));if(!opened&&chosen)p.value=chosen;
+  const p=$("pick");p.hidden=L.length<2&&!opened;p.replaceChildren(...L.map(x=>el("option",{value:x.id},(x.live?"Now: ":"")+span(x))),...(opened?[el("option",{value:"back"},"Back to my sessions")]:[]));if(!opened&&chosen)p.value=chosen;
   if(!s){b.replaceChildren(el("div",{class:"empty"},el("p",{id:"verdict"},st&&!st.log?"SteamVR's streaming log wasn't found":"No streams yet"),
     el("p",{id:"sub"},st&&!st.log?"Stream to your headset from this PC once and it will appear by itself. If Steam is somewhere unusual, open its logs folder and choose driver_vrlink.txt.":"Leave this open and start streaming to your Steam Frame. Results appear here about 15 seconds after the stream starts.")));return}
   const out=[],v=pct(s.bad,s.frames),main=s.causes[0];
@@ -146,14 +152,20 @@ function draw(){
   if(M.length)out.push(el("h2",{},"Moments to look at"),el("div",{class:"tablewrap"},el("table",{},el("thead",{},el("tr",{},...["When","What happened","Main cause","This PC at the time",...(s.headset?["The headset at the time"]:[])].map(t=>el("th",{},t)))),el("tbody",{},...M.map(m=>el("tr",{},
     el("td",{class:"n"},m.end?clock(m.t)+" to "+clock(m.end):clock(m.t)),el("td",{},m.what),el("td",{},el("span",{class:"dot",style:"background:"+css(m.cause)}),CAUSE[m.cause][0]+(m.also?", "+low(m.also):"")),el("td",{},loadText(m.pc)||"Not recorded"),...(s.headset?[el("td",{},sawText(m.hs))]:[])))))),
     ...(M.some(m=>m.pc)?[]:[el("p",{class:"note"},"This app wasn't open during this stream, so it doesn't know how busy the PC was. Open it before you play next time, or let it start with SteamVR.")]));
-  if(s.previous&&s.frames&&s.verdict!=="waiting"){const q=s.previous,mine=s.felt/(s.secs/600),short=Math.min(q.secs,s.secs)<300,c=(a,b,m)=>short||Math.abs(a-b)<m?"":a<b?"better":"worse";
-    out.push(el("h2",{},"Compared with the session before"),el("div",{class:"tablewrap"},el("table",{},el("thead",{},el("tr",{},...["",day(q.when),"This one"].map(t=>el("th",{},t)))),el("tbody",{},
+  const E=earlier(s),other=E.find(x=>x.id===against);
+  if(E.length&&s.frames&&s.verdict!=="waiting"){const q=other||E[0],mine=s.felt/(s.secs/600),short=Math.min(q.secs,s.secs)<300,c=(a,b,m)=>short||Math.abs(a-b)<m?"":a<b?"better":"worse";
+    out.push(el("h2",{},other?"Compared with an earlier session":"Compared with the session before"),...(E.length>1?[pickOther(E,other)]:[]),el("div",{class:"tablewrap"},el("table",{},el("thead",{},el("tr",{},...["",day(q.when),"This one"].map(t=>el("th",{},t)))),el("tbody",{},
       el("tr",{},el("td",{},"Late or missing frames"),el("td",{},one(q.badPct)+"%"),el("td",{class:c(v,q.badPct,.2)},one(v)+"%")),el("tr",{},el("td",{},"Noticeable pauses per 10 min"),el("td",{},one(q.per10)),el("td",{class:c(mine,q.per10,1)},one(mine))),
       el("tr",{},el("td",{},"Bitrate"),el("td",{},q.bitrate?Math.round(q.bitrate)+" Mbit/s":"?"),el("td",{},s.bitrate?Math.round(s.bitrate)+" Mbit/s":"?")),el("tr",{},el("td",{},"Main cause"),el("td",{},q.cause?CAUSE[q.cause][0]:"None"),el("td",{},main?CAUSE[main.cause][0]:"None"))))));
     if(short)out.push(el("p",{class:"note"},"Play for at least 5 minutes each time for a fair comparison."))}
   out.push(el("h2",{},"What the causes mean"),el("div",{class:"tablewrap"},el("table",{},el("tbody",{},...Object.entries(CAUSE).map(([k,[a,d]])=>el("tr",{},el("td",{class:"n"},el("span",{class:"dot",style:"background:"+css(k)}),a),el("td",{},d)))))),
     el("p",{class:"note"},"These come from SteamVR's own labels, grouped by this app. One frame can have more than one cause. The first 15 seconds and the shutdown are left out, because they always look rough."));
-  b.replaceChildren(...out);
+  const back=document.activeElement===$("against")&&!!$("against");b.replaceChildren(...out);if(back&&$("against"))$("against").focus({preventScroll:true});
+}
+function pickOther(E,other){
+  const p=el("select",{id:"against"},el("option",{value:""},"The one before: "+listed(E[0])),...E.slice(1).map(x=>el("option",{value:x.id},listed(x))));
+  if(other&&other===E[0])p.append(el("option",{value:other.id},listed(other)));
+  p.value=other?other.id:"";p.onmousedown=p.onkeydown=()=>{hold=Date.now()+20000};p.onblur=()=>{hold=0};p.onchange=()=>{hold=0;against=p.value;draw()};return el("label",{class:"against"},"Compare with",p);
 }
 let turning=false;
 function drawAuto(){
@@ -174,7 +186,7 @@ function report(s){
 }
 async function tick(){try{st=await(await fetch("state?id="+encodeURIComponent(chosen),{cache:"no-store"})).json();tick.bad=0;draw();drawAuto();drawUpd()}catch(e){if(++tick.bad===3)toast("The app has stopped. Open it again to carry on.")}setTimeout(tick,st&&!st.auto?400:2000)}
 tick.bad=0;
-$("pick").onchange=e=>{const v=e.target.value;key="";if(opened){if(v==="back")opened=null;else{const i=+v.slice(4);opened=[opened[i],...opened.filter((_,j)=>j!==i)]}draw()}else{chosen=v===(st.sessions[0]||{}).id?"":v;fetch("state?id="+encodeURIComponent(chosen)).then(r=>r.json()).then(x=>{st=x;draw()})}};
+$("pick").onchange=e=>{const v=e.target.value;key="";hold=0;if(opened){if(v==="back")opened=null;else{const i=+v.slice(4);opened=[opened[i],...opened.filter((_,j)=>j!==i)]}draw()}else{chosen=v===(st.sessions[0]||{}).id?"":v;fetch("state?id="+encodeURIComponent(chosen)).then(r=>r.json()).then(x=>{st=x;draw()})}};
 $("open").onclick=()=>$("file").click();
 $("file").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f)return;try{const r=await(await fetch("open",{method:"POST",body:f})).json();if(r.problem)return toast(r.problem);
   if(r.noMatch)return toast("No stream on this PC between "+day(r.from)+" and "+new Date(r.to).toLocaleTimeString(undefined,{hour:"2-digit",minute:"2-digit"})+".");

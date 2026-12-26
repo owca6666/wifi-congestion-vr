@@ -119,7 +119,7 @@ Closing the window quits the app. It saves what it has recorded so far.
 
 <img src="docs/pc-moments.png" width="760" alt="A table of rough moments. Some were caused by the Wi-Fi link, others by the graphics card at 99%">
 
-**Compared with the session before** shows whether your change helped.
+**Compared with the session before** shows whether your change helped. To compare with an older session, such as one at another bitrate, pick it from the list there.
 
 <img src="docs/pc-compare.png" width="760" alt="Late frames fell from about 1% to 0.1% after lowering the bitrate from 300 to 180 Mbit/s">
 

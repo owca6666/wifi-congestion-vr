@@ -29,11 +29,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [recorder, autorec, steam_list, share, page, quit, pc_both, pc_updates]
+        test: [recorder, autorec, steam_list, share, page, quit, pc_both, pc_updates, pc_compare]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
-        if: contains(fromJSON('["share", "pc_both", "pc_updates"]'), matrix.test)
+        if: contains(fromJSON('["share", "pc_both", "pc_updates", "pc_compare"]'), matrix.test)
         with:
           go-version: stable
           cache: false
@@ -41,7 +41,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install Chromium
-        if: contains(fromJSON('["page", "quit", "pc_both", "pc_updates"]'), matrix.test)
+        if: contains(fromJSON('["page", "quit", "pc_both", "pc_updates", "pc_compare"]'), matrix.test)
         run: |
           pip install playwright
           playwright install --with-deps chromium

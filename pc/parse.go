@@ -40,27 +40,26 @@ type Hiccup struct {
 }
 
 type Session struct {
-	When     time.Time `json:"when"`
-	Secs     float64   `json:"secs"`
-	Live     bool      `json:"live"`
-	Version  string    `json:"version"`
-	GPU      string    `json:"gpu"`
-	Hz       float64   `json:"hz"`
-	Bitrate  float64   `json:"bitrate"`
-	Auto     int       `json:"auto"` // 1 automatic, 0 fixed, -1 not known
-	Ping     float64   `json:"ping"`
-	Links    int       `json:"links"` // networks SteamVR opened for the stream
-	Frames   int       `json:"frames"`
-	Bad      int       `json:"bad"`
-	Windows  []Window  `json:"windows"`
-	Hiccups  []Hiccup  `json:"hiccups"`
-	Loads    []Load    `json:"loads,omitempty"`
-	Verdict  string    `json:"verdict"`
-	Advice   []Advice  `json:"advice"`
-	Causes   []Share   `json:"causes"`
-	Felt     int       `json:"felt"`
-	Previous *Brief    `json:"previous,omitempty"`
-	Headset  *Headset  `json:"headset,omitempty"`
+	When    time.Time `json:"when"`
+	Secs    float64   `json:"secs"`
+	Live    bool      `json:"live"`
+	Version string    `json:"version"`
+	GPU     string    `json:"gpu"`
+	Hz      float64   `json:"hz"`
+	Bitrate float64   `json:"bitrate"`
+	Auto    int       `json:"auto"` // 1 automatic, 0 fixed, -1 not known
+	Ping    float64   `json:"ping"`
+	Links   int       `json:"links"` // networks SteamVR opened for the stream
+	Frames  int       `json:"frames"`
+	Bad     int       `json:"bad"`
+	Windows []Window  `json:"windows"`
+	Hiccups []Hiccup  `json:"hiccups"`
+	Loads   []Load    `json:"loads,omitempty"`
+	Verdict string    `json:"verdict"`
+	Advice  []Advice  `json:"advice"`
+	Causes  []Share   `json:"causes"`
+	Felt    int       `json:"felt"`
+	Headset *Headset  `json:"headset,omitempty"`
 }
 
 type Share struct {

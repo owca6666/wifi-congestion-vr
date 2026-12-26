@@ -26,7 +26,7 @@ import (
 
 const (
 	appName = "Wi-Fi Congestion for PC"
-	version = "1.5.5"
+	version = "1.5.6"
 	port    = 47814
 	keep    = 30 // finished sessions to remember
 )
@@ -436,9 +436,6 @@ func (a *App) state(pick string) any {
 		items = append(items, item{brief(s), id, s.Live, s.Verdict})
 		if id == pick || (pick == "" && i == 0) {
 			c := *s
-			if i+1 < len(list) {
-				c.Previous = brief(list[i+1])
-			}
 			c.Loads = nil
 			if r := a.match(s); r != nil {
 				c.Windows, c.Hiccups = append([]Window{}, s.Windows...), append([]Hiccup{}, s.Hiccups...)
