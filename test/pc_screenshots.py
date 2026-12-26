@@ -38,6 +38,6 @@ try:
         shot("pc-compare.png", "Compared with", "Bitrates you"); shot("pc-bitrates.png", "Bitrates you", "What the causes")
         g.select_option("#pick", index=1); g.wait_for_timeout(500)
         print(g.inner_text("#verdict"), "|", g.inner_text("#sub"))
-        shot("pc-overview.png", None, "Moments to look at"); shot("pc-moments.png", "Moments to look at", "What the causes")
+        shot("pc-overview.png", None, "Moments to look at"); shot("pc-moments.png", "Moments to look at", "Compared with")
 finally:
     app.kill()
