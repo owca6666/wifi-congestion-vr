@@ -217,6 +217,7 @@ func (r *Recording) lay(s *Session) *Headset {
 	}
 
 	count := map[string]int{}
+	inMenu, _ := menuTime(s)
 	for i := range s.Windows {
 		w := &s.Windows[i]
 		if w.Start || w.Frames == 0 || w.Bad == 0 {
@@ -228,7 +229,7 @@ func (r *Recording) lay(s *Session) *Headset {
 	for i := range s.Hiccups {
 		k := &s.Hiccups[i]
 		k.Headset = r.at(h, k.T-from-1.5, k.T-from+1.5, true)
-		if k.Headset != nil && ((k.Kind == "hiccup" && k.Ms >= feltMs) || k.Kind == "lost") {
+		if k.Headset != nil && k.felt() && !inMenu(*k) { // the same pauses that s.Felt counts
 			h.Rough++
 			count[k.Headset.Cause]++
 		}

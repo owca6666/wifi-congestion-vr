@@ -28,6 +28,7 @@ try:
         ck("notes the menu at the pause", g.locator("td small").all_inner_texts() == ["The SteamVR menu was open."], g.locator("td small").all_inner_texts())
         key = g.locator(".key").first.inner_text(); ck("marks on the chart", all(x in key for x in ("SteamVR menu open", "Game loading", "Game started or closed")) and g.locator(".chart svg title", has_text="SteamVR menu open for 15 s").count() == 1, key)
         ck("explains a restart", all("The headset restarted the stream at 6:40," in x for x in (g.inner_text("#body"), g.evaluate("report(st.session)"))))
+        ck("leaves out pauses in the menu", all("don't affect the result" in x for x in (g.inner_text("#body"), g.evaluate("report(st.session)"))) and g.evaluate("st.session.felt") == 0, g.evaluate("st.session.felt"))
         ck("the report has the game", g.evaluate("report(st.session)").count("Game A") == 1 and "The SteamVR menu was open" in g.evaluate("report(st.session)"))
         ck("lists the earlier ones", len(opts) == 3 and opts[0].startswith("The one before: 19 Dec") and opts[1] == "18 Dec, 19:30, 15 min, 350 Mbit/s", opts)
         g.focus("#against"); g.select_option("#against", index=1); ck("an older one", head() == "Compared with an earlier session" and "18 Dec" in table() and "350 Mbit/s" in table() and cls() == 2, table())

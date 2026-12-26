@@ -61,6 +61,7 @@ type Session struct {
 	Headset *Headset  `json:"headset,omitempty"`
 	Game    string    `json:"game,omitempty"`
 	Marks   []Mark    `json:"marks,omitempty"`
+	Skipped bool      `json:"skipped,omitempty"` // something rough was left out of the result, as the SteamVR menu was open
 }
 
 type Share struct {
@@ -507,6 +508,8 @@ func finish(in *Session, loads []Load) *Session {
 // Shorter pauses than this are mostly hidden by the headset, which redraws the last picture.
 const feltMs = 50
 
+func (h Hiccup) felt() bool { return h.Ms >= feltMs || h.Kind == "lost" || h.Kind == "reset" }
+
 // In a stream shorter than this many seconds, one burst weighs too much to change the bitrate for.
 const shortSecs = 120
 
@@ -523,11 +526,16 @@ func score(s *Session) {
 			}
 		}
 	}
-	s.Hiccups = foldDrops(s.Hiccups)
-	s.Felt = 0
+	s.Hiccups = foldResets(foldDrops(s.Hiccups))
+	s.Felt, s.Skipped = 0, false
+	inMenu, _ := menuTime(s)
 	for _, h := range s.Hiccups {
-		if h.Ms >= feltMs || h.Kind == "lost" || h.Kind == "reset" {
-			s.Felt++
+		if h.felt() {
+			if inMenu(h) {
+				s.Skipped = true
+			} else {
+				s.Felt++
+			}
 		}
 	}
 	s.Causes = []Share{}
@@ -556,6 +564,47 @@ func foldDrops(all []Hiccup) []Hiccup {
 	return out
 }
 
+// foldResets counts video resets within a second of each other as one. They come in bursts.
+func foldResets(all []Hiccup) []Hiccup {
+	out, last := []Hiccup{}, math.Inf(-1)
+	for _, h := range all {
+		if h.Kind == "reset" {
+			if h.T-last < 1 {
+				continue
+			}
+			last = h.T
+		}
+		out = append(out, h)
+	}
+	return out
+}
+
+// menuTime tells which pauses and which 15-second stretches came while the SteamVR menu was open.
+// Nobody is playing then, so they don't affect the result. A lost connection always does. If the menu
+// was open for half the stream or more, it was the stream, as when only the desktop is shown, so
+// everything counts.
+func menuTime(s *Session) (func(Hiccup) bool, func(Window) bool) {
+	open := func(from, to float64) float64 {
+		sum := 0.0
+		for _, m := range s.Marks {
+			if m.Kind == "menu" {
+				sum += math.Max(0, math.Min(m.To, to)-math.Max(m.T, from))
+			}
+		}
+		return sum
+	}
+	brief := open(0, s.Secs) < s.Secs/2
+	pause := func(h Hiccup) bool {
+		for _, m := range s.Marks {
+			if brief && h.Kind != "lost" && m.Kind == "menu" && m.T <= h.T && m.To >= h.T-1 {
+				return true
+			}
+		}
+		return false
+	}
+	return pause, func(w Window) bool { return brief && w.Len > 0 && open(w.T-w.Len, w.T) >= w.Len/2 }
+}
+
 func badPct(s *Session) float64 {
 	if s.Frames == 0 {
 		return 0
@@ -571,12 +620,30 @@ func per10(s *Session) float64 {
 }
 
 func judge(s *Session) {
-	pct, felt, rough, lost, adapter := badPct(s), float64(s.Felt), 0.0, false, false
+	felt, rough, lost, adapter := float64(s.Felt), 0.0, false, false
+	inMenu, menuWindow := menuTime(s)
+	played := Session{} // the readings that count
+	n := map[string]int{}
 	for _, w := range s.Windows {
-		if !w.Start && w.Frames > 0 && 100*float64(w.Bad)/float64(w.Frames) >= roughPct {
+		if w.Start || w.Frames == 0 {
+			continue
+		}
+		bad := 100*float64(w.Bad)/float64(w.Frames) >= roughPct
+		if menuWindow(w) {
+			s.Skipped = s.Skipped || bad
+			continue
+		}
+		if bad {
 			rough++
 		}
+		played.Windows = append(played.Windows, w)
+		played.Frames += w.Frames
+		played.Bad += w.Bad
+		for g, k := range w.By {
+			n[g] += k
+		}
 	}
+	pct := badPct(&played)
 	for _, h := range s.Hiccups {
 		if h.Kind == "lost" { // the picture is gone for seconds, so it weighs as much as five pauses
 			lost, adapter, felt = true, adapter || h.Adapter, felt+4
@@ -609,14 +676,10 @@ func judge(s *Session) {
 			s.Advice = append(s.Advice, Advice{t, h})
 		}
 	}
-	n := map[string]int{}
-	for _, c := range s.Causes {
-		n[c.Cause] = c.N
-	}
-	most := func(g string) bool { return n[g] >= 5 && float64(n[g]) >= 0.25*float64(s.Bad) }
+	most := func(g string) bool { return n[g] >= 5 && float64(n[g]) >= 0.25*float64(played.Bad) }
 	network := 0
 	for _, h := range s.Hiccups {
-		if (h.Kind == "hiccup" && h.Ms >= feltMs) || h.Kind == "lost" {
+		if (h.Kind == "hiccup" && h.Ms >= feltMs && !inMenu(h)) || h.Kind == "lost" {
 			network++
 		}
 	}
@@ -624,8 +687,8 @@ func judge(s *Session) {
 	wifi := most("wifi") || pauses
 	busy := func(get func(Load) float64, full float64) bool { // was the PC short of this while the game ran late?
 		hits, seen := 0, 0
-		for _, w := range s.Windows {
-			if w.Start || w.PC == nil || (w.By["game"] == 0 && w.By["gpu"] == 0) {
+		for _, w := range played.Windows {
+			if w.PC == nil || (w.By["game"] == 0 && w.By["gpu"] == 0) {
 				continue
 			}
 			seen++
@@ -684,7 +747,9 @@ func judge(s *Session) {
 		},
 	}
 	done := map[string]bool{}
-	causes := append(append([]Share{}, s.Causes...), Share{Cause: "wifi"})
+	causes := append([]Share{}, s.Causes...)
+	sort.SliceStable(causes, func(i, j int) bool { return n[causes[i].Cause] > n[causes[j].Cause] })
+	causes = append(causes, Share{Cause: "wifi"})
 	if fewLate && (pauses || lost) { // the pauses are the problem, not what made a few frames late
 		causes = causes[len(causes)-1:]
 	}

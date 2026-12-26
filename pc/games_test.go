@@ -107,6 +107,39 @@ func TestHeadsetRestart(t *testing.T) {
 	}
 }
 
+// Trouble in the SteamVR menu is shown, but doesn't count unless the menu was most of the stream.
+func TestMenuNotCounted(t *testing.T) {
+	const flags = "received VTE_DRIVER_SYSTEM_FLAGS "
+	pause := func(sec float64) string {
+		return at(sec, "Bad link event: d=90 ms 350.0 mbit/s -> 350.0 mbit/s, ping 2 ms, holdoff 1, auto 0")
+	}
+	reset := "Reset video stream because we had a stream reset request"
+	win := at(60, "[ProblemAttribution] 1800 frames, outcomes:")
+	x := pause(40) + pause(44) + pause(48) + at(50, reset) + at(50.02, reset) + at(50.04, reset) + at(55, reset) +
+		at(60, "[ProblemAttribution] 1800 frames, outcomes: NotEncoded 400") + at(60, "[ProblemAttribution]   NotEncoded (400) with: Holdoff 400")
+	in := func(menu, more string) *Session {
+		return finish(parse(strings.Replace(session(600), win, menu+x+more, 1) + at(601, "Connection inactive at 600")).Sessions[0], nil)
+	}
+	shut := at(61, flags+"0 0 0")
+	s := in(at(35, flags+"1 1 1"), shut)
+	if s.Verdict != "smooth" || s.Felt != 0 || !s.Skipped || len(s.Hiccups) != 5 || len(s.Advice) != 0 || s.Bad != 400 {
+		t.Errorf("in the menu: %s, felt %d, bad %d, %+v %+v", s.Verdict, s.Felt, s.Bad, s.Hiccups, s.Advice)
+	}
+	if s = in("", ""); s.Verdict == "smooth" || s.Felt != 5 || s.Skipped {
+		t.Errorf("without the menu: %s, felt %d", s.Verdict, s.Felt)
+	}
+	if s = in(at(35, flags+"1 1 1"), ""); s.Verdict == "smooth" || s.Felt != 5 || s.Skipped {
+		t.Errorf("only the desktop: %s, felt %d", s.Verdict, s.Felt)
+	}
+	if s = in(at(35, flags+"1 1 1"), shut+pause(300)+pause(400)+pause(500)); s.Verdict == "smooth" || s.Felt != 3 {
+		t.Errorf("and while playing: %s, felt %d", s.Verdict, s.Felt)
+	}
+	lost := at(62, "Connection inactive at 62") + at(66, "Connection active at 66")
+	if s = in(at(35, flags+"1 1 1"), lost+at(70, flags+"0 0 0")); s.Verdict == "smooth" || s.Felt != 1 {
+		t.Errorf("a lost connection counts: %s, felt %d", s.Verdict, s.Felt)
+	}
+}
+
 // Sessions saved by an older version get their marks while SteamVR still has its logs.
 func TestMarksAddedLater(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
