@@ -1,0 +1,57 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-app:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: pc
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+      - run: go vet ./...
+      - run: go test ./...
+
+  simulated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [recorder, autorec, steam_list, share, page, quit, pc_both, pc_updates]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        if: contains(fromJSON('["share", "pc_both", "pc_updates"]'), matrix.test)
+        with:
+          go-version: stable
+          cache: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install Chromium
+        if: contains(fromJSON('["page", "quit", "pc_both", "pc_updates"]'), matrix.test)
+        run: |
+          pip install playwright
+          playwright install --with-deps chromium
+      # The tests print FAIL (or ERR for a page error) and carry on, so look for that too.
+      - name: Run the test
+        shell: bash
+        run: |
+          set -o pipefail
+          case "${{ matrix.test }}" in share|page) export PATH="$PWD/test/bin:$PATH" ;; esac
+          cmd=(python3 -u "test/test_${{ matrix.test }}.py")
+          if [ "${{ matrix.test }}" = quit ]; then cmd=(xvfb-run -a "${cmd[@]}"); fi
+          "${cmd[@]}" 2>&1 | tee "$RUNNER_TEMP/out.txt"
+          ! grep -E '^(FAIL|ERR)' "$RUNNER_TEMP/out.txt"

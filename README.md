@@ -196,6 +196,7 @@ The update check is off unless you turn it on. It downloads one version number f
 | `build.sh` | Packs `src/` into `install-wifi-congestion-vr.sh`. Run it after every change |
 | `pc/` | The Windows app, in Go with only the standard library. `build-pc.sh` builds it |
 | `test/` | Simulated `nmcli`, `iw`, `ip`, `ping` and `flatpak`, a page test with a simulated headset, and a test of the stutter diagnosis |
+| `.github/workflows/test.yml` | Runs all the tests on GitHub after each push |
 
 Open `src/index.html` directly in a browser for a preview with example data.
 
