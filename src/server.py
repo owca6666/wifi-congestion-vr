@@ -8,7 +8,7 @@ if you press Update now.
 import argparse, bisect, glob, ipaddress, json, os, re, shutil, signal, socket, statistics, subprocess, sys, tempfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.11"
+VERSION = "1.12"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
@@ -175,6 +175,16 @@ def parse_pc_link(text):
         if best is None or link["iface"] == "wlanap":
             best = link
     return best
+
+
+def station_signal(text):
+    """Signal of the PC adapter in dBm from `iw station dump`, or None.
+    The Steam Frame gives 0 when it has no reading, so only believe values below that."""
+    for name in ("signal", "signal avg", "last ack signal", "avg ack signal"):
+        found = [v for v in map(int, re.findall(r"(?m)^\s*%s:\s*(-?\d+)" % name, text)) if v < 0]
+        if found:
+            return max(found)
+    return None
 
 
 def ping(host):
@@ -912,8 +922,7 @@ class Recorder:
             if pc:
                 code, out, _ = run(["iw", "dev", pc, "station", "dump"], 3)
                 if not code:
-                    found = re.findall(r"(?m)^\s*signal:\s*(-?\d+)", out)
-                    sig = max(map(int, found)) if found else None
+                    sig = station_signal(out)
                     found = re.findall(r"(?m)^\s*rx bitrate:\s*([\d.]+) MBit/s", out)
                     rate = max(map(float, found)) if found else None
             if self.watch and n % 2 == 0:

@@ -47,6 +47,15 @@ for i in range(200, 204):
     rows[i][s.PC] = 20
 m = s.analyse(rows, [[198.0, "retry"]], True)["moments"]
 ck("PC held back after a hiccup", len(m) == 1 and (m[0]["cause"], m[0]["sure"]) == ("loss", False), m)
+one("lost in the air, signal not reported", "loss", put(PC_SIG=None), ["abort"], sure=True)
+dump = "Station 02:00:00:00:00:99 (on wlanap)\n\tsignal:  \t%s dBm\n\tsignal avg:\t%s dBm\n\tlast ack signal:%s dBm\n"
+ck("reads the signal", s.station_signal(dump % ("-40 [-42, -44]", -41, -50)) == -40)
+ck("0 dBm is not a reading", s.station_signal(dump % (0, 0, 0)) is None and s.station_signal("") is None)
+ck("uses another reading if there is one", s.station_signal(dump % (0, 0, -52)) == -52 and s.station_signal(dump % (0, -47, -52)) == -47)
+rows = [r[:3] + [None] + r[4:] for r in rec()]
+rows[200][s.PC] = 20
+m = s.analyse(rows, [[201, "abort"]], True)
+ck("works with no signal at all", m["moments"][0]["cause"] == "loss" and m["norm"]["sig"] is None and m["moments"][0]["e"]["sig"] is None, m["moments"])
 one("same without the log", "unknown", put(PC=20), log=False)
 one("freeze only", "unknown", put(GAP=220))
 ck("smooth", not s.analyse(rec(), [[50, "retry"], [90, "late"]], True)["moments"])

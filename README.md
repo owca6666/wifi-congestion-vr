@@ -89,7 +89,7 @@ Press **Start recording**, stream from your PC and leave the app open in the bac
 | The headset was downloading something | Updates or downloads running on the headset |
 | The headset's video decoder got stuck | A problem on the headset itself |
 | The headset was hot or overloaded | Heat, or other apps running |
-| A Wi-Fi hiccup, with good signal | Brief interference |
+| A Wi-Fi hiccup | Brief interference |
 | The PC sent less video | A loading screen, the game, or the PC holding back after a Wi-Fi hiccup. The Windows app can tell these apart |
 
 Change one thing, record again and press **Compare** to see if it helped. **Save files** puts two files in Downloads: a report to read or post, and a recording for the [Windows app](#see-both-sides-together). Neither has network names, addresses or serial numbers. The recorder also warns you if video seems to be sent over the adapter and home Wi-Fi at the same time.
