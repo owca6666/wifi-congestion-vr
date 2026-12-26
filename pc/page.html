@@ -85,13 +85,39 @@ function loadText(l){if(!l)return "";const a=[];if(l.gpu>=0)a.push("graphics "+l
 /* one list of things worth looking at: rough 15-second stretches, and hiccups you could have felt */
 function moments(s,felt){const rough=st?st.roughPct:3;
   const L=[];
-  for(const w of s.windows)if(!w.start&&w.bad&&pct(w.bad,w.frames)>=rough)L.push({t:w.t-w.len,end:w.t,cause:w.cause,what:w.bad+" of "+w.frames+" frames late or missing",also:w.also,pc:w.pc,hs:w.headset,rank:pct(w.bad,w.frames)*10});
+  for(const w of s.windows)if(!w.start&&w.bad&&pct(w.bad,w.frames)>=rough)L.push({t:w.t-w.len,end:w.t,cause:w.cause,what:w.bad+" of "+w.frames+" frames late or missing",also:w.also,pc:w.pc,game:w.game,hs:w.headset,rank:pct(w.bad,w.frames)*10});
   for(const h of s.hiccups){
     if(h.kind==="lost")L.push({t:h.t,cause:"wifi",what:"Connection lost for "+one(h.ms/1000)+" s"+(h.adapter?". The adapter's link went down":""),pc:h.pc,hs:h.headset,rank:1e6});
-    else if(h.kind==="reset")L.push({t:h.t,cause:"wifi",what:"Video had to restart",pc:h.pc,hs:h.headset,rank:500});
-    else if(h.ms>=felt)L.push({t:h.t,cause:h.kind==="encoder"?"encode":"wifi",what:"Paused for "+Math.round(h.ms)+" ms",pc:h.pc,hs:h.headset,rank:h.ms});
+    else if(h.kind==="reset")L.push({t:h.t,cause:"wifi",what:"Video had to restart",pc:h.pc,game:h.game,hs:h.headset,rank:500});
+    else if(h.ms>=felt)L.push({t:h.t,cause:h.kind==="encoder"?"encode":"wifi",what:"Paused for "+Math.round(h.ms)+" ms",pc:h.pc,game:h.game,hs:h.headset,rank:h.ms});
   }
   return L.sort((a,b)=>b.rank-a.rank).slice(0,25).sort((a,b)=>a.t-b.t);
+}
+/* how the game did. "Slow" is one and a half times what a frame may take, which surely misses its turn */
+const ms=v=>(v<10?one(v):Math.round(v))+" ms",part=by=>by==="cpu"?"processor":"graphics card";
+function gameText(g){return !g?"":!g.slow?`Game kept up, ${ms(g.ms)} at most`:`Game slow${g.slow>1?" "+g.slow+" times":""}: ${part(g.by)} took ${g.slow>1?"up to ":""}${ms(g.ms)}`}
+function paceText(s){
+  const p=s.pace,n=p.kept+p.late,L=[`At ${s.hz} Hz, the game has ${ms(p.need)} for each frame.`];
+  if(n&&!p.late)L.push(n===1?"It kept up at the one pause, so that came after the game, most likely on the Wi-Fi link.":`It kept up at all ${n} pauses, so they came after the game, most likely on the Wi-Fi link.`);
+  else if(n&&!p.kept)L.push(n===1?"It was slow at the one pause, so the game may have caused it.":`It was slow at all ${n} pauses, so the game may have caused them.`);
+  else if(n)L.push(`It kept up at ${p.kept} of ${n} pauses, so ${p.kept===1?"that one":"those"} came after the game, most likely on the Wi-Fi link. It was slow at the other${p.late>1?" "+p.late:""}.`);
+  const o=p.own||[],top=o.reduce((a,b)=>b.ms>a.ms?b:a,o[0]);
+  if(top)L.push((o.length===1?"The game had one slow moment of its own":`The game had ${o.length} slow moments of its own`)+`, ${o.length===1?"":"up to "}${ms(top.ms)} at ${clock(top.t)}, while the stream carried on.`);
+  return L.join(" ");
+}
+/* the game's frame times, on the same time scale as the chart above */
+function paceChart(s,felt){
+  const W=940,L=52,H=92,B=H-6,p=s.pace,end=Math.max(s.secs,60),X=t=>L+(W-L)*Math.min(1,Math.max(0,t)/end),top=p.need*3,Y=v=>B-(B-6)*Math.min(1,v/top);
+  const g=sv("svg",{viewBox:`0 0 ${W} ${H}`,role:"img","aria-label":"How long the game worked on each frame over the same time"});
+  g.append(sv("rect",{x:L,y:0,width:X(s.secs)-L,height:B,rx:3,fill:"#16263a"}));
+  for(const m of s.marks||[])if(m.kind==="load"){const r=sv("rect",{x:X(m.t),y:0,width:Math.max(2,X(m.to)-X(m.t)),height:B,fill:css("load"),"fill-opacity":.18});r.append(sv("title",{},clock(m.t)+": game loading"));g.append(r)}
+  for(const h of s.hiccups)if(h.ms>=felt||h.kind==="lost"||h.kind==="reset")g.append(sv("line",{x1:X(h.t),x2:X(h.t),y1:0,y2:B,stroke:"#ec4b4f","stroke-opacity":.45,"stroke-dasharray":"3 3"}));
+  let d="",on=false;
+  p.pts.forEach(([usual,worst],i)=>{if(usual<0){on=false;return}
+    const x=X(i*p.step),w=Math.max(1.5,X((i+1)*p.step)-x-1),slow=worst>p.need*1.5,r=sv("rect",{x,y:Y(worst),width:w,height:Math.max(1,Y(usual)-Y(worst)),fill:slow?"#eef4f9":css("game"),"fill-opacity":slow?1:.45});
+    r.append(sv("title",{},`${clock(i*p.step)}: usually ${ms(usual)}, ${ms(worst)} at most`));g.append(r);d+=(on?"L":"M")+(x+w/2).toFixed(1)+" "+Y(usual).toFixed(1);on=true});
+  g.append(sv("path",{d,fill:"none",stroke:css("game"),"stroke-width":1.8}),sv("line",{x1:L,x2:W,y1:Y(p.need),y2:Y(p.need),stroke:"#a9bbcc","stroke-dasharray":"6 4"}),sv("text",{x:L-8,y:Y(p.need)+4,fill:"#a9bbcc","font-size":12,"text-anchor":"end"},ms(p.need)));
+  return g;
 }
 /* what else was going on then. It says what happened, not that it was the cause */
 function around(s,from,to){
@@ -103,8 +129,8 @@ function around(s,from,to){
 }
 function restarts(s){const L=(s.marks||[]).filter(m=>m.kind==="restart").map(m=>clock(m.t));return L.length?`The headset restarted the stream at ${L.join(", ")}, as it can when a game starts. The picture freezes for a moment, but that isn't counted as a stutter.`:""}
 function skipped(s){const M=k=>(s.marks||[]).filter(m=>m.kind===k),menu=M("menu").reduce((a,m)=>a+m.to-m.t,0),L=[]; // the menu counts if it was most of the stream
-  if(menu&&menu<s.secs/2)L.push("the SteamVR menu was open");if(M("standby").length)L.push("the headset was in standby");
-  return `Pauses and rough patches while ${L.join(" or ")} are shown, but don't affect the result.`}
+  if(menu&&menu<s.secs/2)L.push("the SteamVR menu was open");if(M("load").length)L.push("the game was loading");if(M("standby").length)L.push("the headset was in standby");
+  return `Pauses and rough patches while ${L.join(", ").replace(/, ([^,]*)$/," or $1")} are shown, but don't affect the result.`}
 function sawText(a){if(!a)return "Not recorded";const L=[];if(a.cause)L.push(SAW[a.cause][0]);if(a.signal!=null)L.push("signal "+Math.round(a.signal)+" dBm");if(a.others!=null)L.push("others "+Math.round(a.others)+"%");const t=L.join(", ")||"Nothing unusual";return t[0].toUpperCase()+t.slice(1)}
 /* the headset's readings, on the same time scale as the chart above */
 function headsetChart(s,felt){
@@ -184,11 +210,12 @@ function draw(){
   if(!opened&&!s.live&&s.verdict!=="waiting")out.push(mine(s));
   if(s.advice.length)out.push(el("h2",{},s.verdict==="minor"?"If you want it smoother":"What to try"),el("ol",{class:"advice"},...s.advice.map(a=>el("li",{},el("b",{},a.title),el("span",{},a.how)))));
   out.push(el("h2",{},"Through the session"),el("div",{class:"chart"},chart(s,felt),el("div",{class:"key"},...s.causes.map(c=>el("span",{},el("i",{style:"background:"+css(c.cause)}),CAUSE[c.cause][0]+" ("+c.n+")")),el("span",{},el("i",{style:"background:#ec4b4f;border-radius:50%"}),"Pause you may notice"),...[["menu","SteamVR menu open"],["load","Game loading"],["restart","Headset restarted the stream"],["standby","Headset in standby"]].filter(([k])=>(s.marks||[]).some(m=>m.kind===k)).map(([k,t])=>el("span",{},el("i",{style:"background:"+css(k)}),t)),...((s.marks||[]).some(m=>m.kind==="start"||m.kind==="quit")?[el("span",{},el("i",{style:"width:0;height:14px;border-left:2px dashed #a9bbcc;border-radius:0"}),"Game started or closed")]:[])),el("p",{class:"note"},"Small bars and small dots are normal on any wireless stream."),...(restarts(s)?[el("p",{class:"note"},restarts(s))]:[]),...(s.skipped?[el("p",{class:"note"},skipped(s))]:[]),
+    ...(s.pace?[el("p",{},el("b",{},"The game's frame times")),paceChart(s,felt),el("div",{class:"key"},...[["var(--game)","Usual frame"],["#eef4f9","Slow frame"]].map(([c,t])=>el("span",{},el("i",{style:"background:"+c}),t)),el("span",{},el("i",{style:"width:14px;height:0;border-top:2px dashed #a9bbcc;border-radius:0"}),"What the game has for each frame")),el("p",{class:"note"},paceText(s))]:[]),
     ...(s.headset?[el("p",{},el("b",{},"From the headset")),headsetChart(s,felt),el("div",{class:"key"},...[["headset","Signal, higher is better"],["others","Other networks using the channel"],["scan","Headset scanning"]].map(([k,t])=>el("span",{},el("i",{style:"background:"+css(k)}),t))),el("p",{class:"note"},bothSides(s))]:[])));
   if(!s.headset&&!s.live&&!opened&&s.verdict!=="waiting")out.push(el("p",{class:"note"},st.linked?"The headset app is connected. If you record a stream there too, it's added here by itself.":"Record your streams in the headset app too, and its side is added here by itself when the stream ends. That works through the Steam Frame's wireless adapter, while the headset app is open."));
   const M=moments(s,felt);
   if(M.length)out.push(el("h2",{},"Moments to look at"),el("div",{class:"tablewrap"},el("table",{},el("thead",{},el("tr",{},...["When","What happened","Main cause","This PC at the time",...(s.headset?["The headset at the time"]:[])].map(t=>el("th",{},t)))),el("tbody",{},...M.map(m=>el("tr",{},
-    el("td",{class:"n"},m.end?clock(m.t)+" to "+clock(m.end):clock(m.t)),el("td",{},m.what,...(around(s,m.t,m.end||m.t)?[el("small",{},around(s,m.t,m.end||m.t)+".")]:[])),el("td",{},el("span",{class:"dot",style:"background:"+css(m.cause)}),CAUSE[m.cause][0]+(m.also?", "+low(m.also):"")),el("td",{},loadText(m.pc)||"Not recorded"),...(s.headset?[el("td",{},sawText(m.hs))]:[])))))),
+    el("td",{class:"n"},m.end?clock(m.t)+" to "+clock(m.end):clock(m.t)),el("td",{},m.what,...(around(s,m.t,m.end||m.t)?[el("small",{},around(s,m.t,m.end||m.t)+".")]:[])),el("td",{},el("span",{class:"dot",style:"background:"+css(m.cause)}),CAUSE[m.cause][0]+(m.also?", "+low(m.also):"")),el("td",{},loadText(m.pc)||(m.game?"":"Not recorded"),...(m.game?[el("small",{},gameText(m.game))]:[])),...(s.headset?[el("td",{},sawText(m.hs))]:[])))))),
     ...(M.some(m=>m.pc)?[]:[el("p",{class:"note"},"This app wasn't open during this stream, so it doesn't know how busy the PC was. Open it before you play next time, or let it start with SteamVR.")]));
   const E=earlier(s),other=E.find(x=>x.id===against);
   if(E.length&&s.frames&&s.verdict!=="waiting"){const q=other||E[0],pauses=s.felt/(s.secs/600),short=Math.min(q.secs,s.secs)<300,c=(a,b,m)=>short||Math.abs(a-b)<m?"":a<b?"better":"worse";
@@ -224,7 +251,7 @@ function report(s){
   const felt=st?st.feltMs:50,L=["Wi-Fi Congestion for PC "+(st?st.version:"")+" report",`Session: ${day(s.when)}, ${clock(s.secs)} long${s.game?", "+s.game:""}`,`SteamVR ${s.version||"?"}, ${s.gpu||"graphics card unknown"}, ${s.hz||"?"} Hz${s.res?", "+size(s.res)+" per eye":""}`,
     `Bitrate: ${s.bitrate||"?"} Mbit/s (${s.auto===0?"fixed":s.auto===1?"automatic":"unknown"}), response ${s.ping||"?"} ms`,`Late or missing: ${s.bad} of ${s.frames} frames (${pct(s.bad,s.frames).toFixed(2)}%)`,`Result: ${VERDICT[s.verdict]}`,`Hiccups: ${s.hiccups.length}, noticeable: ${s.felt}`,...(s.feel?["Felt: "+low2(s.feel)]:[]),"","Causes:"];
   s.causes.forEach(c=>L.push("  "+CAUSE[c.cause][0]+": "+c.n));L.push("","Moments:");
-  moments(s,felt).forEach(m=>L.push(`  ${clock(m.t)}  ${m.what}  [${CAUSE[m.cause][0]}]${m.pc?"  "+loadText(m.pc):""}${m.hs?"  headset: "+sawText(m.hs):""}${around(s,m.t,m.end||m.t)?"  "+around(s,m.t,m.end||m.t):""}`));if(restarts(s))L.push("",restarts(s));if(s.skipped)L.push("",skipped(s));if(s.headset)L.push("","Headset recording: "+bothSides(s));return L.join("\n");
+  moments(s,felt).forEach(m=>L.push(`  ${clock(m.t)}  ${m.what}  [${CAUSE[m.cause][0]}]${m.pc?"  "+loadText(m.pc):""}${m.game?"  "+gameText(m.game):""}${m.hs?"  headset: "+sawText(m.hs):""}${around(s,m.t,m.end||m.t)?"  "+around(s,m.t,m.end||m.t):""}`));if(restarts(s))L.push("",restarts(s));if(s.skipped)L.push("",skipped(s));if(s.pace)L.push("","Game: "+paceText(s));if(s.headset)L.push("","Headset recording: "+bothSides(s));return L.join("\n");
 }
 async function tick(){try{st=await(await fetch("state?id="+encodeURIComponent(chosen),{cache:"no-store"})).json();tick.bad=0;draw();drawAuto();drawUpd()}catch(e){if(++tick.bad===3)toast("The app has stopped. Open it again to carry on.")}setTimeout(tick,st&&!st.auto?400:2000)}
 tick.bad=0;

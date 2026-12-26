@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -105,6 +106,9 @@ func steamVRList(what string) int {
 	}
 	return isOff
 }
+
+// steamVRFrames has nothing to read here.
+func steamVRFrames(<-chan struct{}, io.Writer) int { return noSteamVR }
 
 func testHeadset() string { return os.Getenv("WCPC_TEST_HEADSET") }
 

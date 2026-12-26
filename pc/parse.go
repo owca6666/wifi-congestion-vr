@@ -23,6 +23,7 @@ type Window struct {
 	Also   string         `json:"also,omitempty"`
 	Start  bool           `json:"start,omitempty"`
 	PC     *Load          `json:"pc,omitempty"`
+	Game   *Work          `json:"game,omitempty"`
 	// What the headset saw, if a recording from it was opened. Worked out each time, never saved.
 	Headset *At `json:"headset,omitempty"`
 }
@@ -35,6 +36,7 @@ type Hiccup struct {
 	To      float64 `json:"to"`
 	Kind    string  `json:"kind"` // "hiccup", "reset", "encoder" or "lost"
 	PC      *Load   `json:"pc,omitempty"`
+	Game    *Work   `json:"game,omitempty"`
 	Headset *At     `json:"headset,omitempty"`
 	Adapter bool    `json:"adapter,omitempty"` // lost because the adapter's own link went down
 }
@@ -61,7 +63,8 @@ type Session struct {
 	Headset *Headset  `json:"headset,omitempty"`
 	Game    string    `json:"game,omitempty"`
 	Marks   []Mark    `json:"marks,omitempty"`
-	Skipped bool      `json:"skipped,omitempty"` // something rough was left out of the result, as the SteamVR menu was open or the headset was off
+	Pace    *Pace     `json:"pace,omitempty"`
+	Skipped bool      `json:"skipped,omitempty"` // something rough was left out of the result, as the SteamVR menu was open, the game was loading or the headset was off
 	Res     string    `json:"res,omitempty"`     // the resolution SteamVR asked the game for, per eye
 	Note    string    `json:"note,omitempty"`    // written by the user
 	Feel    string    `json:"feel,omitempty"`    // what the user said: "good", "bad" or nothing. It never changes the result
@@ -606,33 +609,43 @@ func rest(s *Session) {
 	}
 }
 
-// menuTime tells which pauses and which 15-second stretches came while the SteamVR menu was open.
+// menuTime tells which pauses and which 15-second stretches came while the SteamVR menu was open or the
+// game was loading.
 // Nobody is playing then, so they don't affect the result. A lost connection always does. If the menu
 // was open for half the stream or more, it was the stream, as when only the desktop is shown, so
-// everything counts. Pauses as the headset goes into standby or wakes up are left out too.
+// everything counts. Loading a level is left out in the same way, if it took a minute or less. Pauses as
+// the headset goes into standby or wakes up are left out too.
 func menuTime(s *Session) (func(Hiccup) bool, func(Window) bool) {
+	menu := 0.0
+	for _, m := range s.Marks {
+		if m.Kind == "menu" {
+			menu += m.To - m.T
+		}
+	}
+	brief := menu < s.Secs/2
+	away := func(m Mark) bool { return (brief && m.Kind == "menu") || (m.Kind == "load" && m.To-m.T <= 60) }
 	open := func(from, to float64) float64 {
-		sum := 0.0
-		for _, m := range s.Marks {
-			if m.Kind == "menu" {
-				sum += math.Max(0, math.Min(m.To, to)-math.Max(m.T, from))
+		sum, upTo := 0.0, from
+		for _, m := range s.Marks { // in order of time, and two can overlap
+			if away(m) && m.To > upTo && m.T < to {
+				sum += math.Min(m.To, to) - math.Max(m.T, upTo)
+				upTo = math.Min(m.To, to)
 			}
 		}
 		return sum
 	}
-	brief := open(0, s.Secs) < s.Secs/2
 	pause := func(h Hiccup) bool {
 		for _, m := range s.Marks {
 			if h.Kind != "lost" && m.resting(h.T, h.T) {
 				return true
 			}
-			if brief && h.Kind != "lost" && m.Kind == "menu" && m.T <= h.T && m.To >= h.T-1 {
+			if h.Kind != "lost" && away(m) && m.T <= h.T && m.To >= h.T-1 {
 				return true
 			}
 		}
 		return false
 	}
-	return pause, func(w Window) bool { return brief && w.Len > 0 && open(w.T-w.Len, w.T) >= w.Len/2 }
+	return pause, func(w Window) bool { return w.Len > 0 && open(w.T-w.Len, w.T) >= w.Len/2 }
 }
 
 func badPct(s *Session) float64 {

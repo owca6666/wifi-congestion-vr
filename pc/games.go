@@ -210,6 +210,10 @@ func (g *Games) mark(s *Session) {
 			keep = append(keep, m)
 		}
 	}
-	sort.SliceStable(keep, func(i, j int) bool { return keep[i].T < keep[j].T })
+	sortMarks(keep)
 	s.Marks = keep
+}
+
+func sortMarks(m []Mark) {
+	sort.SliceStable(m, func(i, j int) bool { return m[i].T < m[j].T })
 }

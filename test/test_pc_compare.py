@@ -12,7 +12,9 @@ def session(day, bitrate, late, pauses, secs=900, **more):
     return dict(when="2026-12-%02dT19:30:00Z" % day, secs=secs, hz=90, bitrate=bitrate, auto=0, ping=2, windows=W, frames=1000 * (len(W) - 1), bad=late * (len(W) - 1),
                 hiccups=[dict(t=100 + 60 * i, ms=90, ping=3, kind="hiccup") for i in range(pauses)], **more)
 MARKS = [dict(t=0, to=20, kind="menu"), dict(t=30, to=30, kind="start", name="Game A"), dict(t=95, to=110, kind="menu"), dict(t=300, to=301, kind="load"), dict(t=400, to=402, kind="restart"), dict(t=890, to=890, kind="quit", name="Game A")]
-json.dump([session(20, 210, 5, 1, game="Game A", marks=MARKS), session(19, 300, 5, 1, game="Game B"), session(18, 350, 20, 6), session(17, 210, 5, 0, 120)], open(D + "/sessions.json", "w"))
+PACED = session(19, 300, 5, 2, game="Game B", marks=[dict(t=500, to=508, kind="load")], pace=dict(need=11.1, step=4, kept=1, late=1, own=[dict(t=302, ms=31, by="cpu")], pts=[[6, 8]] * 75 + [[6, 31]] + [[6, 8]] * 49 + [[-1, -1]] * 2 + [[6, 8]] * 98))
+PACED["hiccups"][0]["game"] = dict(ms=8, by="gpu"); PACED["hiccups"][1]["game"] = dict(ms=24.2, by="gpu", slow=1)
+json.dump([session(20, 210, 5, 1, game="Game A", marks=MARKS), PACED, session(18, 350, 20, 6), session(17, 210, 5, 0, 120)], open(D + "/sessions.json", "w"))
 subprocess.run(["go", "build", "-o", H + "/app", "."], cwd="pc", check=True)
 app = subprocess.Popen([H + "/app", "--no-window"], env=dict(os.environ, HOME=H, WCPC_TEST_LIST=H + "/list")); time.sleep(1.5)
 try:
@@ -40,6 +42,9 @@ try:
         g.evaluate("was.dispatchEvent(new Event('blur'));key='';draw()"); ck("redrawn after", g.evaluate("was!==document.getElementById('against')"))
         g.select_option("#against", index=2); ck("too short to judge", "at least 5 minutes" in g.inner_text("#body") and cls() == 0)
         g.select_option("#against", index=1); g.select_option("#pick", index=1); g.wait_for_timeout(500)
+        rep = g.evaluate("report(st.session)"); ck("how the game did at each pause", g.locator("td small").all_inner_texts() == ["Game kept up, 8 ms at most", "Game slow: graphics card took 24 ms"] and "Game slow: graphics card took 24 ms" in rep, g.locator("td small").all_inner_texts())
+        ck("sums up the frame times", all(x in y for y in (g.inner_text("#body"), rep) for x in ("At 90 Hz, the game has 11 ms for each frame. It kept up at 1 of 2 pauses", "It was slow at the other.", "one slow moment of its own, 31 ms at 5:02")), rep)
+        ck("draws the frame times", g.locator("svg[aria-label^='How long the game']").count() == 1 and g.locator("svg title", has_text="usually 6 ms, 31 ms at most").count() == 1)
         ck("kept for another session", "18 Dec" in table() and cls() == 2 and len(g.locator("#against option").all()) >= 2, table())
         g.select_option("#pick", index=2); g.wait_for_timeout(500); t = g.inner_text("#body")
         ck("never a later one, and no list for just one", "Compared with the session before" in t and "17 Dec" in t and g.locator("#against").count() == 0, t[:300])

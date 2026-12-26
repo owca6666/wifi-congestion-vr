@@ -26,7 +26,7 @@ import (
 
 const (
 	appName = "Wi-Fi Congestion for PC"
-	version = "1.7.1"
+	version = "1.8.0"
 	port    = 47814
 	keep    = 100 // finished sessions to remember
 )
@@ -50,6 +50,7 @@ type App struct {
 	leave   time.Time // when to quit if no window comes back
 	quit    chan struct{}
 	games   Games
+	frames  Frames // the game's frame times
 	sizes   Sizes
 	recs    []*Recording // opened headset recordings, newest first
 	quiet   bool         // started by SteamVR, with no window opened since
@@ -233,13 +234,20 @@ func (a *App) saveLive() {
 // they were saved in may have started earlier.
 func (a *App) complete(s *Session) *Session {
 	d := finish(s, a.loads)
+	var pace *Pace
 	for _, o := range a.saved {
 		shift := o.When.Sub(d.When).Seconds()
 		if shift > d.Secs || shift+o.Secs < 0 {
 			continue
 		}
+		if o.When.Equal(d.When) {
+			pace = o.Pace
+		}
 		for i := range d.Windows {
 			for _, w := range o.Windows {
+				if math.Abs(w.T+shift-d.Windows[i].T) < 1 {
+					d.Windows[i].Game = w.Game
+				}
 				if d.Windows[i].PC == nil && w.PC != nil && math.Abs(w.T+shift-d.Windows[i].T) < 1 {
 					d.Windows[i].PC = w.PC
 				}
@@ -251,6 +259,7 @@ func (a *App) complete(s *Session) *Session {
 					if d.Hiccups[i].PC == nil {
 						d.Hiccups[i].PC = h.PC
 					}
+					d.Hiccups[i].Game = h.Game
 					d.Hiccups[i].Adapter = d.Hiccups[i].Adapter || h.Adapter
 				}
 			}
@@ -271,6 +280,7 @@ func (a *App) complete(s *Session) *Session {
 		}
 	}
 	markDrops(d, a.drops)
+	a.frames.pace(d, pace)
 	rest(d)
 	score(d)
 	return d
@@ -420,7 +430,7 @@ func (a *App) run() {
 				a.saveLive()
 			}
 		} else if len(a.loads) > 0 && time.Since(a.loads[len(a.loads)-1].at) > 5*time.Minute {
-			a.loads = nil
+			a.loads, a.frames = nil, Frames{}
 		}
 		// Started by SteamVR: stay, without a window, for as long as SteamVR runs. Its last lines in
 		// the log come just as it closes, so wait a few seconds more.
@@ -649,6 +659,9 @@ func main() {
 	if arg == helper && len(os.Args) == 3 {
 		os.Exit(steamVRList(os.Args[2]))
 	}
+	if arg == framesHelper {
+		os.Exit(steamVRFrames(closed(os.Stdin), os.Stdout))
+	}
 	show := arg != "--no-window" && arg != quietly
 	url := fmt.Sprintf("http://127.0.0.1:%d/", port)
 	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
@@ -690,6 +703,8 @@ func main() {
 	go a.fetchLoop()
 	gpuDone := make(chan struct{})
 	go func() { a.watchGPU(ctx); close(gpuDone) }()
+	framesDone := make(chan struct{})
+	go func() { a.watchFrames(ctx); close(framesDone) }()
 	srv := &http.Server{Handler: a, ReadHeaderTimeout: 10 * time.Second}
 	go srv.Serve(l)
 	if show && !openWindow(url) {
@@ -704,10 +719,12 @@ func main() {
 	case <-a.fetchDone:
 	case <-time.After(8 * time.Second):
 	}
-	cancel() // stop NVIDIA's tool too, rather than leave it running
-	select {
-	case <-gpuDone:
-	case <-time.After(2 * time.Second):
+	cancel() // stop NVIDIA's tool and the second copy too, rather than leave them running
+	for _, done := range []chan struct{}{gpuDone, framesDone} {
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+		}
 	}
 	time.Sleep(200 * time.Millisecond)
 }
