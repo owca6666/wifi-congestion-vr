@@ -175,7 +175,7 @@ if you press Update now.
 import argparse, bisect, glob, ipaddress, json, os, re, shutil, signal, socket, statistics, subprocess, sys, tempfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.13"
+VERSION = "1.14"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
@@ -1153,8 +1153,8 @@ class Recorder:
 class StreamWatch:
     """Notices a running stream from the amount of data coming in, so scans can stay out of its way."""
     HOLD = 30               # keep waiting this long after it stops: a loading screen can look like the end
-    # Mbit/s, and for how many checks in a row. A still picture streams at about 6, and the idle PC link is near 0.
-    RULES = {"pc": (3, 2), "home": (15, 5)}
+    # Mbit/s, and for how many checks in a row. A still desktop streams at about 3.4, and the idle PC link is under 0.7.
+    RULES = {"pc": (1.5, 2), "home": (15, 5)}
 
     def __init__(self):
         self.was, self.count, self.until = {}, {}, {}
