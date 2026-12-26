@@ -272,6 +272,8 @@ func (p *Parser) Line(line string) {
 				s.Auto = int(num(x[2]))
 			}
 		}
+	case strings.HasPrefix(msg, "New Session detected"):
+		p.restart(at)
 	case strings.HasPrefix(msg, "Reset video stream because"):
 		p.add(at, Hiccup{Kind: "reset"})
 	case strings.HasPrefix(msg, "[Perf warning]"):
@@ -309,7 +311,7 @@ func (p *Parser) attribution(at time.Time, msg string) {
 			length = t
 		}
 		s.Windows = append(s.Windows, Window{T: round1(t), Len: round1(length), Frames: n, Bad: bad, Out: out,
-			By: map[string]int{}, Start: len(s.Windows) == 0})
+			By: map[string]int{}, Start: len(s.Windows) == 0 || p.restarted(t-length, t)})
 		return
 	}
 	x := withRe.FindStringSubmatch(msg)
@@ -357,8 +359,48 @@ func top(by map[string]int) (string, string) {
 	return first, second
 }
 
+// restart notes that the headset began a new session partway through the stream, as it can when a
+// game starts. The picture freezes for a moment, but it isn't the link's fault. SteamVR notes that
+// freeze as many pauses, so they become one mark, and the 15 seconds around it count as starting up.
+func (p *Parser) restart(at time.Time) {
+	s := p.cur
+	t := at.Sub(s.When).Seconds()
+	from, keep := t, []Hiccup{}
+	for _, h := range s.Hiccups {
+		if h.Kind == "lost" && h.T+h.Ms/1000 > t-10 {
+			return // it comes from a lost connection, which counts
+		}
+		if h.Kind != "lost" && h.T > t-5 {
+			from = math.Min(from, h.T-h.Ms/1000)
+		} else {
+			keep = append(keep, h)
+		}
+	}
+	if t < 5 {
+		return
+	}
+	s.Hiccups = keep
+	s.Marks = append(s.Marks, Mark{T: round1(math.Max(0, from)), To: round1(t), Kind: "restart"})
+	if n := len(s.Windows); n > 0 && s.Windows[n-1].T > from {
+		s.Windows[n-1].Start = true
+	}
+}
+
+// restarted says whether the headset restarted the stream between two moments.
+func (p *Parser) restarted(from, to float64) bool {
+	for _, m := range p.cur.Marks {
+		if m.Kind == "restart" && m.To > from && m.T < to {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *Parser) add(at time.Time, h Hiccup) {
 	h.T = math.Round(at.Sub(p.cur.When).Seconds()*1000) / 1000
+	if h.Kind != "lost" && p.restarted(h.T-5, h.T+1) {
+		return // the end of the same freeze
+	}
 	h.Ms = round1(h.Ms)
 	p.cur.Hiccups = append(p.cur.Hiccups, h)
 }

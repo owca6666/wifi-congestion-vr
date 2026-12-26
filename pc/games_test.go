@@ -85,6 +85,28 @@ func TestGamesFile(t *testing.T) {
 	}
 }
 
+// The log of a real game launch: the headset starts over, and the picture freezes for two seconds.
+func TestHeadsetRestart(t *testing.T) {
+	win := at(75, "[ProblemAttribution] 1800 frames, outcomes:")
+	x := at(50, "Bad link event: d=90 ms 210.0 mbit/s -> 210.0 mbit/s, ping 2 ms, holdoff 1, auto 0")
+	for i := 0; i < 7; i++ {
+		x += at(69+0.31*float64(i), "THROTTLE EVENT: 300000")
+	}
+	x += at(71, "Reset video stream because frame ID was not what we expected.") + at(71, "New Session detected; Invalidating.") +
+		at(71.01, "Bad link event: d=1954 ms 210.0 mbit/s -> 210.0 mbit/s, ping 2 ms, holdoff 1, auto 0") +
+		at(75, "[ProblemAttribution] 1800 frames, outcomes: NotEncoded 286") + at(75, "[ProblemAttribution]   NotEncoded (286) with: Holdoff 286")
+	s := finish(parse(strings.Replace(session(600), win, x, 1) + at(601, "Connection inactive at 600")).Sessions[0], nil)
+	if len(s.Marks) != 1 || !has(s, "restart", 67.7, 70) || s.Felt != 1 || s.Bad != 0 || !s.Windows[4].Start || s.Windows[5].Start || s.Verdict != "smooth" {
+		t.Errorf("%s, felt %d, bad %d, %+v %+v", s.Verdict, s.Felt, s.Bad, s.Marks, s.Hiccups)
+	}
+	// after a lost connection, the headset starts over too, and that still counts
+	x = at(66, "Connection inactive at 66") + at(69, "Connection active at 69") + at(69.5, "New Session detected; Invalidating.") + win
+	s = finish(parse(strings.Replace(session(600), win, x, 1) + at(601, "Connection inactive at 600")).Sessions[0], nil)
+	if len(s.Marks) != 0 || s.Felt != 1 || s.Hiccups[0].Kind != "lost" || s.Verdict == "smooth" {
+		t.Errorf("%s, felt %d, %+v %+v", s.Verdict, s.Felt, s.Marks, s.Hiccups)
+	}
+}
+
 // Sessions saved by an older version get their marks while SteamVR still has its logs.
 func TestMarksAddedLater(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())

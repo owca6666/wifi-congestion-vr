@@ -19,7 +19,7 @@ import (
 type Mark struct {
 	T    float64 `json:"t"`
 	To   float64 `json:"to"`
-	Kind string  `json:"kind"` // "menu" and "load" last a while; "start" and "quit" are a game's
+	Kind string  `json:"kind"` // "menu", "load" and "restart" last a while; "start" and "quit" are a game's
 	Name string  `json:"name,omitempty"`
 }
 

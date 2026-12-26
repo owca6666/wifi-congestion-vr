@@ -26,7 +26,7 @@ import (
 
 const (
 	appName = "Wi-Fi Congestion for PC"
-	version = "1.6.0"
+	version = "1.6.1"
 	port    = 47814
 	keep    = 30 // finished sessions to remember
 )
@@ -166,11 +166,9 @@ func (a *App) keepFinished(all bool) {
 		for i, o := range a.saved {
 			if o.When.Equal(done.When) {
 				have = true
-				// It went on after a dropout, or an older version joined two streams into one.
-				if math.Abs(done.Secs-o.Secs) > 0.5 {
+				// It went on after a dropout, or an older version saved it and knew less.
+				if math.Abs(done.Secs-o.Secs) > 0.5 || (o.Game == "" && done.Game != "") || len(done.Marks) > len(o.Marks) {
 					a.saved[i], changed = done, true
-				} else if (o.Game == "" && done.Game != "") || len(done.Marks) > len(o.Marks) {
-					o.Game, o.Marks, changed = done.Game, done.Marks, true // saved by an older version
 				}
 			}
 		}
