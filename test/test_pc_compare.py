@@ -12,7 +12,7 @@ def session(day, bitrate, late, pauses, secs=900, **more):
     return dict(when="2026-12-%02dT19:30:00Z" % day, secs=secs, hz=90, bitrate=bitrate, auto=0, ping=2, windows=W, frames=1000 * (len(W) - 1), bad=late * (len(W) - 1),
                 hiccups=[dict(t=100 + 60 * i, ms=90, ping=3, kind="hiccup") for i in range(pauses)], **more)
 MARKS = [dict(t=0, to=20, kind="menu"), dict(t=30, to=30, kind="start", name="Game A"), dict(t=95, to=110, kind="menu"), dict(t=300, to=301, kind="load"), dict(t=400, to=402, kind="restart"), dict(t=890, to=890, kind="quit", name="Game A")]
-PACED = session(19, 300, 5, 2, game="Game B", marks=[dict(t=500, to=508, kind="load")], pace=dict(need=11.1, step=4, kept=1, late=1, own=[dict(t=302, ms=31, by="cpu")], pts=[[6, 8]] * 75 + [[6, 31]] + [[6, 8]] * 49 + [[-1, -1]] * 2 + [[6, 8]] * 98))
+PACED = session(19, 300, 5, 2, 1500, game="Game B", marks=[dict(t=500, to=508, kind="load")], pace=dict(need=11.1, step=4, kept=1, late=1, own=[dict(t=302, ms=31, by="cpu")], pts=[[6, 8]] * 75 + [[6, 31]] + [[6, 8]] * 49 + [[-1, -1]] * 2 + [[6, 8]] * 248))
 PACED["hiccups"][0]["game"] = dict(ms=8, by="gpu"); PACED["hiccups"][1]["game"] = dict(ms=24.2, by="gpu", slow=1)
 json.dump([session(20, 210, 5, 1, game="Game A", marks=MARKS), PACED, session(18, 350, 20, 6), session(17, 210, 5, 0, 120)], open(D + "/sessions.json", "w"))
 subprocess.run(["go", "build", "-o", H + "/app", "."], cwd="pc", check=True)
@@ -25,7 +25,7 @@ try:
         table = lambda: g.locator(".against + .tablewrap").inner_text(); cls = lambda: g.locator(".against + .tablewrap td.better").count()
         opts = g.locator("#against option").all_inner_texts()
         ck("the one before, by itself", head() == "Compared with the session before" and "19 Dec" in table() and "300 Mbit/s" in table() and cls() == 0, table())
-        ck("names the games", "Game A" in g.inner_text(".facts") and "Game B" in table() and "Game A" in table() and "15 min, Game B, 300 Mbit/s" in opts[0], (table(), opts))
+        ck("names the games", "Game A" in g.inner_text(".facts") and "Game B" in table() and "Game A" in table() and "25 min, Game B, 300 Mbit/s" in opts[0], (table(), opts))
         ck("says they differ", "These were different games" in g.inner_text("#body"))
         ck("notes the menu at the pause", g.locator("td small").all_inner_texts() == ["The SteamVR menu was open."], g.locator("td small").all_inner_texts())
         key = g.locator(".key").first.inner_text(); ck("marks on the chart", all(x in key for x in ("SteamVR menu open", "Game loading", "Game started or closed")) and g.locator(".chart svg title", has_text="SteamVR menu open for 15 s").count() == 1, key)
