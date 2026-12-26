@@ -102,7 +102,7 @@ The app's own Wi-Fi scans wait while a PC stream or a recording is running, so i
 
 **Wi-Fi Congestion for PC** is an optional companion for the PC you stream from. The headset can see that the PC sent less video, but not why. This app shows whether each rough patch came from the Wi-Fi link, the game, the graphics card, video compression or the headset, and what to try.
 
-![A 15-minute stream summed up as mostly smooth, with the game's name, one tip, and a chart of late frames coloured by cause that also marks the SteamVR menu and game loading](docs/pc-overview.png)
+![A 15-minute stream summed up as mostly smooth, with the game's name, one tip, and a chart of late frames coloured by cause that also marks the SteamVR menu and game loading. Below it is a chart of the game's frame times](docs/pc-overview.png)
 
 ### How to use it
 
@@ -119,9 +119,11 @@ Closing the window quits the app. It saves what it has recorded so far.
 
 **Moments to look at** lists each rough patch and noticeable pause, with its main cause and how busy your PC was at the time. It also says if the SteamVR menu was open, or the game was starting, loading or closing. The chart marks those too. If the headset restarts the stream, as it can when a game starts, the app says so and doesn't count it as a stutter. Pauses while the SteamVR menu was open are shown but don't affect the result, unless it was open for most of the stream, as when you only show your desktop. Taking the headset off freezes the picture too, so pauses as it goes into standby and wakes up don't count either. Nor do pauses while a level loads.
 
-<img src="docs/pc-moments.png" width="760" alt="A table of rough moments. Some were caused by the Wi-Fi link, others by the graphics card at 99%. Notes say when the SteamVR menu was open or the game was loading">
+<img src="docs/pc-moments.png" width="760" alt="A table of rough moments. Some were caused by the Wi-Fi link, others by the graphics card at 99%. Notes say when the SteamVR menu was open or the game was loading, and whether the game kept up">
 
 **The game's frame times** shows how long the game worked on each frame, and how long it had. For each pause, it says whether the game kept up or was slow, and whether the processor or the graphics card took the time. If the game kept up, the pause came after it, most likely on the Wi-Fi link. It never makes a result worse. It needs the app to be open while you play.
+
+<img src="docs/pc-frames.png" width="760" alt="A chart of the game's frame times at 90 Hz. The game kept up at 6 of 7 pauses, and had 3 slow moments of its own">
 
 **Compared with the session before** shows whether your change helped. To compare with an older session, such as one at another bitrate, pick it from the list there. The lists name the game, so you can compare like with like. If the resolution changed, it says so.
 
@@ -182,7 +184,7 @@ The app finds the right stream by its time, and lines up the two clocks if they 
 - Latency is the time to your router and back. It doesn't cover your internet connection or the direct link to a PC adapter. The headset's Wi-Fi power saving can add a few milliseconds.
 - The stutter recorder works from the headset's side: its streaming log, plus signal, channel use and load. It gives the most likely cause, not proof. It can tell that the PC sent less video, but not why. The Windows app can.
 - The Windows app groups SteamVR's own labels into causes. Valve doesn't document them, so the grouping is our best reading, and a SteamVR update could change the log.
-- Frame times show what the game was doing at a pause. That's strong evidence, not proof. So far they've only been tried with Half-Life: Alyx.
+- Frame times show what the game was doing at a pause. That's strong evidence, not proof. So far they've only been tried with Half-Life: Alyx and Beat Saber.
 - Wi-Fi scans can interrupt streaming from a PC. The app's own scans wait while a stream or recording is running, or the room map is open. SteamOS also scans on its own, and the app can't stop that.
 
 ## Privacy
