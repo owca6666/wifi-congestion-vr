@@ -26,9 +26,9 @@ import (
 
 const (
 	appName = "Wi-Fi Congestion for PC"
-	version = "1.6.2"
+	version = "1.7.0"
 	port    = 47814
-	keep    = 30 // finished sessions to remember
+	keep    = 100 // finished sessions to remember
 )
 
 //go:embed page.html
@@ -50,6 +50,7 @@ type App struct {
 	leave   time.Time // when to quit if no window comes back
 	quit    chan struct{}
 	games   Games
+	sizes   Sizes
 	recs    []*Recording // opened headset recordings, newest first
 	quiet   bool         // started by SteamVR, with no window opened since
 	vrSeen  time.Time    // when SteamVR was last found running
@@ -115,6 +116,7 @@ func (a *App) poll() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.games.read(filepath.Join(filepath.Dir(path), "vrserver.txt"))
+	a.sizes.read(filepath.Join(filepath.Dir(path), "vrcompositor.txt"))
 	if path != a.path || st.Size() < a.pos || !bytes.HasPrefix(head, a.head) {
 		a.keepFinished(true)
 		a.parser, a.pos, a.part, a.path = &Parser{}, 0, nil, path
@@ -150,6 +152,12 @@ func (a *App) load() {
 // keepFinished stores sessions that have ended, because SteamVR throws its old logs away.
 func (a *App) keepFinished(all bool) {
 	changed := false
+	for _, o := range a.saved { // saved by an older version
+		if o.Res == "" {
+			o.Res = a.sizes.of(o)
+			changed = changed || o.Res != ""
+		}
+	}
 	var ended []*Session
 	for _, s := range a.parser.Sessions {
 		if s.Live && !all {
@@ -249,9 +257,17 @@ func (a *App) complete(s *Session) *Session {
 		}
 	}
 	a.games.mark(d)
-	for _, o := range a.saved { // SteamVR's main log may be gone by now
-		if d.Game == "" && o.Game != "" && o.When.Equal(d.When) {
+	d.Res = a.sizes.of(d)
+	for _, o := range a.saved {
+		if !o.When.Equal(d.When) {
+			continue
+		}
+		d.Note, d.Feel = o.Note, o.Feel
+		if d.Game == "" && o.Game != "" { // SteamVR's other logs may be gone by now
 			d.Game, d.Marks = o.Game, o.Marks
+		}
+		if d.Res == "" {
+			d.Res = o.Res
 		}
 	}
 	markDrops(d, a.drops)
@@ -300,7 +316,7 @@ func (a *App) streaming() bool {
 }
 
 func brief(s *Session) *Brief {
-	b := &Brief{When: s.When, Secs: s.Secs, BadPct: badPct(s), Per10: per10(s), Bitrate: s.Bitrate, Game: s.Game}
+	b := &Brief{When: s.When, Secs: s.Secs, BadPct: badPct(s), Per10: per10(s), Bitrate: s.Bitrate, Game: s.Game, Res: s.Res, Note: s.Note, Feel: s.Feel}
 	if len(s.Causes) > 0 {
 		b.Cause = s.Causes[0].Cause
 	}
@@ -462,8 +478,26 @@ func (a *App) state(pick string) any {
 			cur = &c
 		}
 	}
-	return map[string]any{"app": appName, "version": version, "log": a.path != "", "streaming": a.streaming(),
+	game := ""
+	if cur != nil {
+		game = cur.Game
+	}
+	return map[string]any{"rates": rates(list, game), "app": appName, "version": version, "log": a.path != "", "streaming": a.streaming(),
 		"sessions": items, "session": cur, "feltMs": feltMs, "roughPct": roughPct, "auto": a.auto, "autoProblem": a.autoProblem, "linked": a.linked, "updates": a.updates}
+}
+
+// edit changes what the user said about a finished session, and saves it.
+func (a *App) edit(id string, change func(*Session)) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, s := range a.saved {
+		if strconv.FormatInt(s.When.UnixMilli(), 10) == id {
+			change(s)
+			a.saveLive()
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -546,6 +580,24 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		send(map[string]any{"sessions": out})
+	case "POST /note", "POST /feel/good", "POST /feel/bad", "POST /feel/none":
+		b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 2000))
+		if err != nil {
+			http.Error(w, "too long", http.StatusRequestEntityTooLarge)
+			return
+		}
+		id, feel := r.URL.Query().Get("id"), strings.TrimPrefix(r.URL.Path, "/feel/")
+		if !a.edit(id, func(s *Session) {
+			if r.URL.Path == "/note" {
+				s.Note = tidy(string(b))
+			} else {
+				s.Feel = strings.TrimSuffix(feel, "none")
+			}
+		}) {
+			http.NotFound(w, r)
+			return
+		}
+		send(true)
 	case "POST /autostart/on", "POST /autostart/off":
 		a.autostart(strings.TrimPrefix(r.URL.Path, "/autostart/"))
 		send(a.state(r.URL.Query().Get("id")))
@@ -623,6 +675,7 @@ func main() {
 			data, _ := io.ReadAll(io.LimitReader(f, 64<<20))
 			f.Close()
 			a.games.read(filepath.Join(d, "logs", "vrserver.previous.txt"))
+			a.sizes.read(filepath.Join(d, "logs", "vrcompositor.previous.txt"))
 			feed(a.parser, append(data, '\n'))
 			a.keepFinished(true)
 			a.parser = &Parser{}

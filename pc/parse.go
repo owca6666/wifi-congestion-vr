@@ -62,6 +62,9 @@ type Session struct {
 	Game    string    `json:"game,omitempty"`
 	Marks   []Mark    `json:"marks,omitempty"`
 	Skipped bool      `json:"skipped,omitempty"` // something rough was left out of the result, as the SteamVR menu was open
+	Res     string    `json:"res,omitempty"`     // the resolution SteamVR asked the game for, per eye
+	Note    string    `json:"note,omitempty"`    // written by the user
+	Feel    string    `json:"feel,omitempty"`    // what the user said: "good", "bad" or nothing. It never changes the result
 }
 
 type Share struct {
@@ -82,6 +85,9 @@ type Brief struct {
 	Bitrate float64   `json:"bitrate"`
 	Cause   string    `json:"cause"`
 	Game    string    `json:"game,omitempty"`
+	Res     string    `json:"res,omitempty"`
+	Note    string    `json:"note,omitempty"`
+	Feel    string    `json:"feel,omitempty"`
 }
 
 // Load is what the PC was doing at one moment. Missing readings are -1.

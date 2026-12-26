@@ -31,9 +31,13 @@ type run struct {
 type Games struct {
 	runs  []run
 	names map[string]string
-	pos   int64
-	head  []byte
-	part  []byte
+	log   tail
+}
+
+// tail follows a log that SteamVR is still writing.
+type tail struct {
+	pos        int64
+	head, part []byte
 }
 
 var (
@@ -121,8 +125,10 @@ func steamTitle(id string) string {
 	return ""
 }
 
-// read takes whatever SteamVR has added to its main log since last time.
-func (g *Games) read(path string) {
+func (g *Games) read(path string) { g.log.read(path, g.line) }
+
+// read hands over whatever SteamVR has added to the log since last time.
+func (g *tail) read(path string, use func(string)) {
 	f, err := openShared(path)
 	if err != nil {
 		return
@@ -148,7 +154,7 @@ func (g *Games) read(path string) {
 	}
 	data, _ := io.ReadAll(io.LimitReader(f, 64<<20))
 	g.pos += int64(len(data))
-	g.part = eachLine(append(g.part, data...), g.line)
+	g.part = eachLine(append(g.part, data...), use)
 }
 
 // mark notes which game a session was, and when games started and closed during it.

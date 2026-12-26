@@ -46,6 +46,27 @@ try:
         g.select_option("#pick", index=3); g.wait_for_timeout(500); ck("the oldest has nothing to compare with", "Compared with" not in g.inner_text("#body"))
         g.select_option("#pick", index=0); g.wait_for_timeout(500); g.select_option("#against", index=0); ck("back to the one before", head() == "Compared with the session before" and "19 Dec" in table())
         g.set_viewport_size(dict(width=420, height=800)); g.wait_for_timeout(300); ck("fits a narrow window", g.evaluate("document.documentElement.scrollWidth<=420"))
+    # the bitrates of one game, and what the user says about a session
+    app.kill(); app.wait()
+    json.dump([session(12, 350, 5, 1, 900, game="Game A", res="3000x3000"), session(11, 210, 5, 1, 1500, game="Game A", res="2000x2000", feel="good"), session(10, 350, 5, 14, 1500, game="Game A"),
+               session(9, 100, 5, 0, 300, game="Game A"), session(8, 500, 5, 0, 1500, game="Game B")], open(D + "/sessions.json", "w"))
+    app = subprocess.Popen([H + "/app", "--no-window"], env=dict(os.environ, HOME=H, WCPC_TEST_LIST=H + "/list")); time.sleep(1.5)
+    with sync_playwright() as pw:
+        g = pw.chromium.launch().new_page(viewport=dict(width=1040, height=900), locale="en-GB", timezone_id="Europe/London")
+        g.on("pageerror", lambda e: ck("no page errors", False, e)); g.goto("http://127.0.0.1:47814/"); g.wait_for_selector("#rates"); body = lambda: g.inner_text("#body")
+        rows = g.locator("#rates tbody tr").all_inner_texts()
+        ck("a row for each bitrate", [r.split("\t")[:2] for r in rows] == [["350 Mbit/s", "40 min"], ["210 Mbit/s", "25 min"], ["100 Mbit/s", "5 min"]], rows)
+        ck("names the smoothest", "210 Mbit/s has been the smoothest so far." in body(), body()[-900:])
+        ck("the resolution, and that it changed", "3000 \u00d7 3000" in g.inner_text(".facts") and "The resolution was different too." in body())
+        g.click("#feel-bad"); g.wait_for_selector("#feel-bad[aria-pressed=true]"); ck("bad is kept, and changes nothing else", g.evaluate("st.session.feel+st.session.verdict") == "badsmooth" and g.evaluate("document.activeElement.id") == "feel-bad")
+        g.click("#feel-good"); g.wait_for_selector("#feel-good[aria-pressed=true]"); ck("only one at a time", g.locator("[aria-pressed=true]").count() == 1)
+        g.fill("#note", "moved the <b>adapter</b>"); g.wait_for_timeout(2500); ck("not lost while typing", g.input_value("#note") == "moved the <b>adapter</b>" and g.evaluate("document.activeElement.id") == "note")
+        g.press("#note", "Enter"); g.wait_for_function("st.session.note"); g.wait_for_timeout(300)
+        ck("the note is in the list", g.locator("#pick option").first.inner_text().endswith("Game A (moved the <b>adapter</b>)") and g.locator("#body b", has_text="adapter").count() == 0, g.locator("#pick option").first.inner_text())
+        rep = g.evaluate("report(st.session)"); ck("the report has how it felt, not the note", "Felt: good" in rep and "adapter" not in rep, rep)
+        disk = json.load(open(D + "/sessions.json"))[0]; ck("both are saved", (disk["note"], disk["feel"]) == ("moved the <b>adapter</b>", "good"), disk.get("note"))
+        g.click("#feel-good"); g.wait_for_selector("#feel-good[aria-pressed=false]"); g.reload(); g.wait_for_selector("#note"); ck("can be taken back", g.locator("[aria-pressed=true]").count() == 0 and g.input_value("#note").startswith("moved"))
+        g.set_viewport_size(dict(width=420, height=800)); g.wait_for_timeout(300); ck("still fits a narrow window", g.evaluate("document.documentElement.scrollWidth<=420"))
 finally:
     app.kill()
 print("FAILED" if bad else "all good")

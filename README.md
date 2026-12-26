@@ -119,7 +119,11 @@ Closing the window quits the app. It saves what it has recorded so far.
 
 <img src="docs/pc-moments.png" width="760" alt="A table of rough moments. Some were caused by the Wi-Fi link, others by the graphics card at 99%">
 
-**Compared with the session before** shows whether your change helped. To compare with an older session, such as one at another bitrate, pick it from the list there. The lists name the game, so you can compare like with like.
+**Compared with the session before** shows whether your change helped. To compare with an older session, such as one at another bitrate, pick it from the list there. The lists name the game, so you can compare like with like. If the resolution changed, it says so.
+
+**Bitrates you've used** appears once you've played a game at two or more bitrates. It adds up late frames and pauses at each one, and names the smoothest if there's a clear winner. Each needs about 20 minutes of play first.
+
+**How did it feel?** Press **Good** or **Bad**, and add a short note such as "moved the adapter". Both are kept with the session and never change its result.
 
 <img src="docs/pc-compare.png" width="760" alt="Late frames fell from about 1% to 0.1% after lowering the bitrate from 300 to 180 Mbit/s">
 
@@ -150,9 +154,9 @@ The app finds the right stream by its time, and lines up the two clocks if they 
 
 ### Good to know
 
-- It keeps your last 30 sessions. Pick an older one from the list at the top.
+- It keeps your last 100 sessions. Pick an older one from the list at the top.
 - **Copy report** gives a summary that's safe to post: it has no network addresses or serial numbers. **Open a file** also reads a `driver_vrlink.txt` from someone else.
-- Its results come from SteamVR's own streaming log. It also notes how busy your processor, memory and graphics card are (NVIDIA cards only), and when the adapter loses the headset. SteamVR's main log tells it which game was running. Only the game's name is kept, and it's in the report too.
+- Its results come from SteamVR's own streaming log. It also notes how busy your processor, memory and graphics card are (NVIDIA cards only), and when the adapter loses the headset. SteamVR's main log tells it which game was running. Only the game's name is kept, and it's in the report too. Your notes aren't.
 - It needs no admin rights and sends nothing to the internet. It only talks to the headset, to fetch your recordings. The update check, at the top of the app, is off unless you turn it on, and only reads a version number from GitHub. The only setting it can change is **Start with SteamVR**, which is off until you turn it on. To remove the app, turn that off, quit it, then delete the `.exe` and the folder `%LOCALAPPDATA%\WifiCongestionPC`.
 
 ## The menu
