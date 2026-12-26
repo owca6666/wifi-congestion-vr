@@ -15,7 +15,7 @@ def session(when, secs, bitrate, plan, pauses):
         W.append(dict(t=i * 15, len=15, frames=1350, bad=bad, out={}, by={kind: bad} if bad else {}, cause=kind if bad else "", start=i == 1, pc=load))
     for t, ms in pauses:
         P.append(dict(t=t, ms=ms, ping=3, kind="hiccup", pc=dict(t=t, cpu=random.randint(30, 44), ram=61, gpu=random.randint(72, 84), vram=74, gpuTemp=66)))
-    return dict(when=when, secs=secs, version="", gpu="", hz=90, bitrate=bitrate, auto=0, ping=2.4, links=1, windows=W, hiccups=P,
+    return dict(when=when, secs=secs, version="", gpu="", hz=90, bitrate=bitrate, auto=0, ping=2.4, windows=W, hiccups=P,
                 frames=sum(w["frames"] for w in W if not w["start"]), bad=sum(w["bad"] for w in W if not w["start"]))
 before = session("2026-12-19T19:30:00Z", 900, 300, {1: ("game", 40), 10: ("wifi", 118), 11: ("wifi", 64), 24: ("wifi", 96), 37: ("gpu", 88), 38: ("gpu", 132), 39: ("gpu", 74), 50: ("wifi", 110)},
                  [(97, 24), (142, 134), (158, 72), (262, 31), (352, 118), (430, 22), (612, 28), (741, 96)])

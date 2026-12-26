@@ -9,7 +9,7 @@ def ck(n, ok, i=""):
     global bad; bad += not ok; print("ok  " if ok else "FAIL", n, "" if ok else i, flush=True)
 def session(day, bitrate, late, pauses, secs=900):
     W = [dict(t=i * 15, len=15, frames=1000, bad=late, out={}, by={"wifi": late}, cause="wifi", start=i == 1) for i in range(1, secs // 15 + 1)]
-    return dict(when="2026-12-%02dT19:30:00Z" % day, secs=secs, hz=90, bitrate=bitrate, auto=0, ping=2, links=1, windows=W, frames=1000 * (len(W) - 1), bad=late * (len(W) - 1),
+    return dict(when="2026-12-%02dT19:30:00Z" % day, secs=secs, hz=90, bitrate=bitrate, auto=0, ping=2, windows=W, frames=1000 * (len(W) - 1), bad=late * (len(W) - 1),
                 hiccups=[dict(t=100 + 60 * i, ms=90, ping=3, kind="hiccup") for i in range(pauses)])
 json.dump([session(20, 210, 5, 1), session(19, 300, 5, 1), session(18, 350, 20, 6), session(17, 210, 5, 0, 120)], open(D + "/sessions.json", "w"))
 subprocess.run(["go", "build", "-o", H + "/app", "."], cwd="pc", check=True)

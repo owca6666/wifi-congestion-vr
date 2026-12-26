@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -25,7 +26,7 @@ func at(sec float64, msg string) string {
 // session builds a log: a clean stream with extra lines put in.
 func session(secs int, extra ...string) string {
 	b := at(0, "vrserver 2.19.7 startup with PID=1") + at(0.1, "Using adapter NVIDIA GeForce RTX 4090 (vendor 0x10de) for GPU preference 2.") +
-		at(0.2, "driver_vrlink: Display Frequency: 120.004799") + at(0.3, "SVLDataLinkUber::AddAndInitLinkTransfer 10.0.0.2 (BIND)") + at(1, "Connection active at 1.8")
+		at(0.2, "driver_vrlink: Display Frequency: 120.004799") + at(1, "Connection active at 1.8")
 	for t := 15; t <= secs; t += 15 {
 		b += at(float64(t), "[ProblemAttribution] 1800 frames, outcomes:")
 		for _, e := range extra {
@@ -51,7 +52,7 @@ func TestRealLog(t *testing.T) {
 		t.Fatal("sessions", len(p.Sessions))
 	}
 	s := finish(p.Sessions[0], nil)
-	t.Logf("%s %.0fs %v Hz %v Mbit auto=%d ping=%v links=%d frames=%d bad=%d felt=%d %s %v", s.GPU, s.Secs, s.Hz, s.Bitrate, s.Auto, s.Ping, s.Links, s.Frames, s.Bad, s.Felt, s.Verdict, s.Causes)
+	t.Logf("%s %.0fs %v Hz %v Mbit auto=%d ping=%v frames=%d bad=%d felt=%d %s %v", s.GPU, s.Secs, s.Hz, s.Bitrate, s.Auto, s.Ping, s.Frames, s.Bad, s.Felt, s.Verdict, s.Causes)
 	for _, w := range s.Windows {
 		t.Log(w.T, w.Bad, w.By, w.Cause, w.Also)
 	}
@@ -59,7 +60,7 @@ func TestRealLog(t *testing.T) {
 		t.Log(h.T, h.Ms, h.Kind)
 	}
 	t.Log(s.Advice)
-	if len(s.Windows) != 15 || s.Bad != 99 || len(s.Hiccups) != 12 || s.Live || s.Auto != 0 || s.Links != 2 || s.Verdict != "smooth" || len(s.Advice) != 0 {
+	if len(s.Windows) != 15 || s.Bad != 99 || len(s.Hiccups) != 12 || s.Live || s.Auto != 0 || s.Verdict != "smooth" || len(s.Advice) != 0 {
 		t.Fatal("unexpected totals", len(s.Windows), s.Bad, len(s.Hiccups))
 	}
 }
@@ -104,6 +105,54 @@ func TestReconnect(t *testing.T) {
 	p = parse(x + at(400, "Connection active at 400"))
 	if len(p.Sessions) != 2 {
 		t.Fatal("a later connection is a new session")
+	}
+}
+
+// SteamVR closing and opening again is two sessions, however quick it was. The first real one of
+// these ended without "Connection inactive", and was taken for a lost connection.
+func TestRestart(t *testing.T) {
+	again := at(70, "================") + at(70, "vrserver 2.19.7 startup with PID=2") + at(71, "Connection active at 1.3") +
+		at(86, "[ProblemAttribution] 1800 frames, outcomes:") + at(100, "Connection inactive at 30")
+	for name, c := range map[string]struct {
+		close string
+		secs  float64
+	}{
+		"closed":         {at(61, "Connection inactive at 60") + at(62, "SVLServer::Shutdown()"), 60},
+		"closed quietly": {at(61, "SVLServer::Shutdown()") + at(61.5, "SVLRoot::Shutdown() complete"), 60},
+		"crashed":        {"", 59},
+	} {
+		p := parse(session(60) + c.close + again)
+		if len(p.Sessions) != 2 {
+			t.Errorf("%s: %d sessions", name, len(p.Sessions))
+			continue
+		}
+		for i, secs := range []float64{c.secs, 29} {
+			if s := finish(p.Sessions[i], nil); s.Live || math.Abs(s.Secs-secs) > 0.01 || len(s.Hiccups) != 0 {
+				t.Errorf("%s, session %d: %.2f s, %+v", name, i, s.Secs, s.Hiccups)
+			}
+		}
+	}
+}
+
+// Version 1.5.6 saved those two as one. Reading the log again puts that right, and the PC readings
+// follow the clock to the session they belong to.
+func TestJoinedBefore(t *testing.T) {
+	for _, v := range []string{"LOCALAPPDATA", "XDG_CONFIG_HOME", "HOME"} {
+		t.Setenv(v, t.TempDir())
+	}
+	first, second := &Load{GPU: 11}, &Load{GPU: 22}
+	joined := &Session{When: base.Add(time.Second), Secs: 99, Frames: 1800, Hiccups: []Hiccup{{T: 69, Ms: 1000, Kind: "lost"}},
+		Windows: []Window{{T: 29, Frames: 1800, PC: first}, {T: 85, Frames: 1800, PC: second}}}
+	other := &Session{When: base.Add(-time.Hour), Secs: 500, Frames: 9}
+	a := &App{saved: []*Session{joined, other}}
+	a.parser = parse(session(60) + at(61, "SVLServer::Shutdown()") + at(70, "vrserver 2.19.7 startup with PID=2") + at(71, "Connection active at 1.3") +
+		at(80, "[ProblemAttribution] 1000 frames, outcomes:") + at(86, "[ProblemAttribution] 1800 frames, outcomes:") + at(100, "Connection inactive at 30"))
+	a.keepFinished(false)
+	if len(a.saved) != 3 || a.saved[0].Secs != 29 || a.saved[1].Secs != 60 || a.saved[2] != other {
+		t.Fatalf("%d saved", len(a.saved))
+	}
+	if n, o := a.saved[0], a.saved[1]; len(n.Hiccups)+len(o.Hiccups) != 0 || n.Windows[1].PC != second || o.Windows[1].PC != first {
+		t.Errorf("%+v %+v", n, o)
 	}
 }
 

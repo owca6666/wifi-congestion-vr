@@ -49,7 +49,6 @@ type Session struct {
 	Bitrate float64   `json:"bitrate"`
 	Auto    int       `json:"auto"` // 1 automatic, 0 fixed, -1 not known
 	Ping    float64   `json:"ping"`
-	Links   int       `json:"links"` // networks SteamVR opened for the stream
 	Frames  int       `json:"frames"`
 	Bad     int       `json:"bad"`
 	Windows []Window  `json:"windows"`
@@ -103,7 +102,6 @@ var (
 	startRe   = regexp.MustCompile(`^vrserver (\S+) startup`)
 	gpuRe     = regexp.MustCompile(`^Using adapter (.+?) \(vendor`)
 	hzRe      = regexp.MustCompile(`Display Frequency: ([\d.]+)`)
-	bindRe    = regexp.MustCompile(`AddAndInitLinkTransfer (\S+) \(BIND\)`)
 )
 
 // Outcomes that mean a frame was late or never seen. Mispredicted repeats the late ones, and
@@ -141,7 +139,6 @@ type Parser struct {
 	version  string
 	gpu      string
 	hz       float64
-	links    map[string]bool
 	throttle float64
 	throtAt  time.Time
 	pings    []float64
@@ -159,13 +156,20 @@ func (p *Parser) Line(line string) {
 		return
 	}
 	msg := m[2]
+	if strings.HasPrefix(strings.TrimPrefix(msg, "//"), "====") {
+		return // drawn above each start of SteamVR, so not part of the stream before it
+	}
 	p.last = at
 
 	switch {
 	case strings.HasPrefix(msg, "vrserver "):
 		if x := startRe.FindStringSubmatch(msg); x != nil {
-			p.end(at)
-			p.version, p.links = x[1], map[string]bool{}
+			// What comes next is a new session, however soon it starts. If SteamVR crashed, the
+			// old one ended at its last line.
+			if s := p.cur; s != nil {
+				p.end(s.When.Add(time.Duration(s.Secs * float64(time.Second))))
+			}
+			p.ended, p.version = time.Time{}, x[1]
 		}
 		return
 	case strings.HasPrefix(msg, "Using adapter"):
@@ -178,13 +182,8 @@ func (p *Parser) Line(line string) {
 			p.hz = num(x[1])
 		}
 		return
-	case strings.Contains(msg, "(BIND)"):
-		if x := bindRe.FindStringSubmatch(msg); x != nil {
-			if p.links == nil {
-				p.links = map[string]bool{}
-			}
-			p.links[x[1]] = true
-		}
+	case strings.HasPrefix(msg, "SVLServer::Shutdown()"):
+		p.end(at) // SteamVR doesn't always say that the connection ended
 		return
 	case strings.HasPrefix(msg, "Connection active"):
 		// A quick reconnect is a dropout in the same session, not a new one.
@@ -207,7 +206,6 @@ func (p *Parser) Line(line string) {
 		return
 	}
 	s.Secs = at.Sub(s.When).Seconds()
-	s.Links = len(p.links)
 	if s.Hz == 0 {
 		s.Hz = math.Round(p.hz)
 	}
@@ -558,9 +556,6 @@ func judge(s *Session) {
 					add("Try a lower bitrate", "It's fixed at "+strconv.Itoa(int(s.Bitrate))+" Mbit/s and doesn't drop when the connection struggles. Try "+strconv.Itoa(int(math.Round(s.Bitrate*0.6/10)*10))+", or automatic if you have that option.")
 				} else {
 					add("The Wi-Fi link had hiccups", "Put the adapter in the open where it can see the headset, and try another PC channel.")
-				}
-				if s.Links > 1 {
-					add("Try with the headset's home Wi-Fi off", "SteamVR opened more than one network for this stream, and video may go over both. Play once without home Wi-Fi and compare.")
 				}
 			}
 		},

@@ -26,7 +26,7 @@ import (
 
 const (
 	appName = "Wi-Fi Congestion for PC"
-	version = "1.5.6"
+	version = "1.5.7"
 	port    = 47814
 	keep    = 30 // finished sessions to remember
 )
@@ -145,21 +145,24 @@ func (a *App) load() {
 // keepFinished stores sessions that have ended, because SteamVR throws its old logs away.
 func (a *App) keepFinished(all bool) {
 	changed := false
+	var ended []*Session
 	for _, s := range a.parser.Sessions {
 		if s.Live && !all {
 			continue
 		}
 		s.Live = false
-		done := a.complete(s)
-		if done.Frames == 0 {
-			continue
+		if done := a.complete(s); done.Frames > 0 {
+			ended = append(ended, done)
 		}
+	}
+	for _, done := range ended {
 		done.Loads = nil // each window already holds the readings that matter
 		have := false
 		for i, o := range a.saved {
 			if o.When.Equal(done.When) {
 				have = true
-				if done.Secs > o.Secs+0.5 { // it went on after a dropout
+				// It went on after a dropout, or an older version joined two streams into one.
+				if math.Abs(done.Secs-o.Secs) > 0.5 {
 					a.saved[i], changed = done, true
 				}
 			}
@@ -213,23 +216,25 @@ func (a *App) saveLive() {
 }
 
 // complete adds up a session. If the app was closed and opened again partway through the stream,
-// it keeps the PC readings saved the first time.
+// it keeps the PC readings saved the first time. They are matched by the clock, because the session
+// they were saved in may have started earlier.
 func (a *App) complete(s *Session) *Session {
 	d := finish(s, a.loads)
 	for _, o := range a.saved {
-		if !o.When.Equal(d.When) {
+		shift := o.When.Sub(d.When).Seconds()
+		if shift > d.Secs || shift+o.Secs < 0 {
 			continue
 		}
 		for i := range d.Windows {
 			for _, w := range o.Windows {
-				if d.Windows[i].PC == nil && w.PC != nil && math.Abs(w.T-d.Windows[i].T) < 1 {
+				if d.Windows[i].PC == nil && w.PC != nil && math.Abs(w.T+shift-d.Windows[i].T) < 1 {
 					d.Windows[i].PC = w.PC
 				}
 			}
 		}
 		for i := range d.Hiccups {
 			for _, h := range o.Hiccups {
-				if math.Abs(h.T-d.Hiccups[i].T) < 0.1 {
+				if math.Abs(h.T+shift-d.Hiccups[i].T) < 0.1 {
 					if d.Hiccups[i].PC == nil {
 						d.Hiccups[i].PC = h.PC
 					}

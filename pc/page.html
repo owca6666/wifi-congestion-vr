@@ -180,7 +180,7 @@ function drawUpd(){
 }
 function report(s){
   const felt=st?st.feltMs:50,L=["Wi-Fi Congestion for PC "+(st?st.version:"")+" report",`Session: ${day(s.when)}, ${clock(s.secs)} long`,`SteamVR ${s.version||"?"}, ${s.gpu||"graphics card unknown"}, ${s.hz||"?"} Hz`,
-    `Bitrate: ${s.bitrate||"?"} Mbit/s (${s.auto===0?"fixed":s.auto===1?"automatic":"unknown"}), response ${s.ping||"?"} ms, networks opened: ${s.links}`,`Late or missing: ${s.bad} of ${s.frames} frames (${pct(s.bad,s.frames).toFixed(2)}%)`,`Result: ${VERDICT[s.verdict]}`,`Hiccups: ${s.hiccups.length}, noticeable: ${s.felt}`,"","Causes:"];
+    `Bitrate: ${s.bitrate||"?"} Mbit/s (${s.auto===0?"fixed":s.auto===1?"automatic":"unknown"}), response ${s.ping||"?"} ms`,`Late or missing: ${s.bad} of ${s.frames} frames (${pct(s.bad,s.frames).toFixed(2)}%)`,`Result: ${VERDICT[s.verdict]}`,`Hiccups: ${s.hiccups.length}, noticeable: ${s.felt}`,"","Causes:"];
   s.causes.forEach(c=>L.push("  "+CAUSE[c.cause][0]+": "+c.n));L.push("","Moments:");
   moments(s,felt).forEach(m=>L.push(`  ${clock(m.t)}  ${m.what}  [${CAUSE[m.cause][0]}]${m.pc?"  "+loadText(m.pc):""}${m.hs?"  headset: "+sawText(m.hs):""}`));if(s.headset)L.push("","Headset recording: "+bothSides(s));return L.join("\n");
 }
