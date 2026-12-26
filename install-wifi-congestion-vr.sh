@@ -175,13 +175,15 @@ if you press Update now.
 import argparse, bisect, glob, ipaddress, json, os, re, shutil, signal, socket, statistics, subprocess, sys, tempfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.9"
+VERSION = "1.10"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
 VERSION_URL = "https://raw.githubusercontent.com/owca6666/wifi-congestion-vr/main/VERSION"
 INSTALLER_URL = "https://raw.githubusercontent.com/owca6666/wifi-congestion-vr/main/install-wifi-congestion-vr.sh"
 REC_LIMIT = 3 * 3600  # a forgotten recording stops by itself
+AUTO_AFTER = 5       # busy checks in a row before a stream is recorded by itself, so a short burst does not count
+AUTO_WAIT = 60       # seconds without a stream before that recording stops, so a dropout does not split it
 CHROMIUM = "org.chromium.Chromium"
 SCAN_EVERY = 30      # seconds between scans
 LAG_IDLE = 3         # stop measuring lag when the page has not asked for this long
@@ -421,6 +423,10 @@ def save_json(name, val):
         print("Can't save %s: %s" % (name, e), flush=True)
 
 
+def save_setting(key, val):
+    save_json("settings.json", dict(load_json("settings.json", {}), **{key: val}))
+
+
 class Updates:
     """Optional: off until the person turns it on."""
 
@@ -433,7 +439,7 @@ class Updates:
 
     def set(self, on):
         self.on = on
-        save_json("settings.json", {"updates": on})
+        save_setting("updates", on)
         if on:
             self.check()
 
@@ -867,7 +873,7 @@ class Recorder:
         self.rows, self.when = old.get("rows", []), old.get("when")
         self.faults, self.log = old.get("faults", []), old.get("log")
         self.events = old.get("events", False)
-        self.on = self.busy = False
+        self.on = self.busy = self.auto = False     # auto: started by itself, so it stops by itself
         self.thread = None
         self.cache = (None, None)
         self.watch, self.gap = None, None
@@ -933,10 +939,11 @@ class Recorder:
             json.dump(for_pc(self.when, self.rows, self.faults, self.info()), f, separators=(",", ":"))
         return path
 
-    def start(self):
+    def start(self, auto=False):
         if self.on:
             return
         self.finish()
+        self.auto = auto
         self.rows, self.faults, self.log, self.channel = [], [], None, None
         self.when, self.on, self.events = time.time(), True, False
         self.thread = threading.Thread(target=self._run, daemon=True)
@@ -1162,6 +1169,8 @@ class Scanner:
         self.updates = self.recorder = None
         self.quit = threading.Event()   # set by the Quit app button
         self.stream, self.streaming, self.devices, self.looked = StreamWatch(), None, {}, None
+        self.auto = bool(load_json("settings.json", {}).get("autorec"))    # record every PC stream
+        self.taken, self.seen_pc = False, -1e9      # this stream has had its recording; when it was last seen
 
     def interface(self):
         code, out, err = run(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device"])
@@ -1271,11 +1280,37 @@ class Scanner:
             self.devices = {"pc": pc["iface"] if pc else None, "home": home}
         self.streaming = self.stream.check(self.devices, now)
 
+    def auto_record(self, now):
+        """At most one recording for each PC stream, so pressing Stop is respected until the next one."""
+        rec = self.recorder
+        if self.streaming == "pc":
+            self.seen_pc = now
+        if now - self.seen_pc > AUTO_WAIT:
+            self.taken = False
+            if rec.on and rec.auto:
+                rec.stop()
+        elif rec.on:
+            self.taken = True
+        elif self.auto and not self.taken and self.stream.count.get("pc", 0) >= AUTO_AFTER:
+            self.taken = True
+            rec.start(auto=True)
+
+    def set_auto(self, on):
+        self.auto = on
+        save_setting("autorec", on)
+        if on:
+            self.taken = False
+        elif self.recorder.on and self.recorder.auto:
+            self.recorder.stop()
+
     def loop(self):
         while True:
             now = time.monotonic()
-            if now - self.last_client < IDLE_AFTER and self.last_client:
+            # The browser may slow the page down in the background, so recording by itself can't rely on it.
+            if self.auto or (now - self.last_client < IDLE_AFTER and self.last_client):
                 self.look_for_stream(now)
+                if self.recorder:
+                    self.auto_record(now)
             watched = now - self.last_client < IDLE_AFTER
             due = not self.last_try or now - self.last_try >= SCAN_EVERY
             # Hold routine scans while they would disturb a measurement.
@@ -1300,7 +1335,7 @@ class Scanner:
     def snapshot(self):
         with self.lock:
             s = dict(self.state)
-        s.update(paused=self.paused, scanning=self.scanning, streaming=self.streaming, version=VERSION,
+        s.update(paused=self.paused, scanning=self.scanning, streaming=self.streaming, version=VERSION, autorec=self.auto,
                  age=round(time.monotonic() - self.last_scan) if self.last_scan else None)
         if self.updates:
             s["update"] = self.updates.info()
@@ -1382,9 +1417,12 @@ def make_handler(scanner, port):
                 scanner.paused = self.path == "/api/pause"
             elif self.path in ("/api/updates/on", "/api/updates/off"):
                 scanner.updates.set(self.path.endswith("on"))
+            elif self.path in ("/api/autorec/on", "/api/autorec/off"):
+                scanner.set_auto(self.path.endswith("on"))
             elif self.path == "/api/updates/install":
                 scanner.updates.install()
             elif self.path == "/api/quit":
+                scanner.taken = True        # don't start another one on the way out
                 scanner.recorder.stop()
                 self.reply(200, {})
                 return scanner.quit.set()
@@ -1719,7 +1757,7 @@ async function pollState(){
     S=await call("api/state");misses=0;
     if(S.age!=null||S.error)loaded=true;
     if(S.version)document.title="Wi-Fi Congestion VR "+S.version;
-    const key=JSON.stringify([S.aps,S.error,S.paused,S.scanning,S.streaming,S.update,S.recording]);
+    const key=JSON.stringify([S.aps,S.error,S.paused,S.scanning,S.streaming,S.update,S.recording,S.autorec]);
     if(key!==stateKey){stateKey=key;rebuild()}
   }catch(e){
     if(!loaded&&!misses&&location.protocol==="file:")useDemo();
@@ -1790,7 +1828,8 @@ async function act(id){
   if(!demo&&(id==="recstart"||id==="recstop"))try{rec=await call(id==="recstart"?"api/rec/start":"api/rec/stop",true);S.recording=rec.on}catch(e){}
   if(!demo&&(id==="upyes"||id==="upno"||id==="updates")){const on=id==="upyes"||(id==="updates"&&!(S.update&&S.update.on));
     try{S=await call("api/updates/"+(on?"on":"off"),true)}catch(e){}}
-  if(demo&&/^(recst|up)/.test(id))notice="This is a preview, so that button does nothing here";
+  if(!demo&&id==="autorec")try{S=await call("api/autorec/"+(S.autorec?"off":"on"),true)}catch(e){}
+  if(demo&&/^(recst|up|autorec)/.test(id))notice="This is a preview, so that button does nothing here";
   if(demo&&id==="pause")S.paused=!S.paused;
   rebuild();
 }
@@ -2162,14 +2201,15 @@ function drawRecorder(dim){
     if(q.sent&&!q.on)L.splice(3,0,"Copied to the app on your PC.");
     L.slice(0,4).forEach((t,i)=>text(t,48,398+i*40,32,"#eaf1f7",i?400:600,1100));
     if(M.length)text(total+(total===1?" stutter":" stutters"),1152-150,84,32,"#ffffff",600);
-  }else wrap("Finds out why PC streaming stutters. Press Start recording, then play from your PC as usual and leave this app open in the background. When you come back, you'll see each stutter and what caused it.",48,150,34,1090,dim);
+  }else wrap("Finds out why PC streaming stutters. Press Start recording, then play from your PC as usual and leave this app open in the background. When you come back, you'll see each stutter and what caused it. The app can also record every stream by itself: turn that on under More.",48,150,34,1090,dim);
   buttonRow(row,540);
 }
 function drawMore(dim){
   const u=S.update||{},row=(i,t,sub,id,b)=>{const y=70+i*152;text(t,48,y,38,"#ffffff",600);wrap(sub,48,y+44,30,700,dim);button(id,b,820,y-26,332,88)};
   row(0,"Network names","Swap real names for numbers, so screenshots and clips are safe to share.","names",hideNames?"Show names":"Hide names");
-  row(1,"Update check",u.state==="done"?"Version "+(u.new||"")+" is installed. Press Quit app, then open it again to use it.":u.state==="failed"?"The update didn't work: "+u.problem+".":u.new?"Version "+u.new+" is out. It takes a few seconds and keeps your saved maps.":u.on?(u.failed?"Couldn't reach GitHub.":u.checked?"You have the newest version.":"Checking…")+" Looks on GitHub each time the app opens.":"Off. If on, the app looks for a new version on GitHub when it opens.",u.new&&u.state!=="done"?"install":"updates",u.new&&u.state!=="done"?(u.state==="working"?"Updating…":u.state==="failed"?"Try again":"Update now"):u.on?"Turn off":"Turn on");
-  row(2,"Quick guide","A one-minute tour of what everything means.","tour","Show guide");
+  row(1,"Record every PC stream",S.autorec?"On. Starts and stops with each stream over the PC adapter. Leave this app open.":"Off. If on, streams over the PC adapter are recorded by themselves while this app is open.","autorec",S.autorec?"Turn off":"Turn on");
+  row(2,"Update check",u.state==="done"?"Version "+(u.new||"")+" is installed. Press Quit app, then open it again to use it.":u.state==="failed"?"The update didn't work: "+u.problem+".":u.new?"Version "+u.new+" is out. It takes a few seconds and keeps your saved maps.":u.on?(u.failed?"Couldn't reach GitHub.":u.checked?"You have the newest version.":"Checking…")+" Looks on GitHub each time the app opens.":"Off. If on, the app looks for a new version on GitHub when it opens.",u.new&&u.state!=="done"?"install":"updates",u.new&&u.state!=="done"?(u.state==="working"?"Updating…":u.state==="failed"?"Try again":"Update now"):u.on?"Turn off":"Turn on");
+  row(3,"Quick guide","A one-minute tour of what everything means.","tour","Show guide");
 }
 const TOUR=[["Each shape is a Wi-Fi network","Wider shapes use more channels. Taller ones are stronger. Yours is green. Point at any shape for details."],
   ["Colour shows how crowded it is","The strip under the shapes goes from blue, which is quiet, to red, which is crowded. The numbers are Wi-Fi channels."],

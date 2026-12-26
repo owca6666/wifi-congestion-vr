@@ -77,6 +77,8 @@ To compare with a map from an earlier session, stand where you stood when you sa
 
 Press **Start recording**, stream from your PC and leave the app open in the background. When you come back, it lists each stutter with its most likely cause, the readings behind it and what to try.
 
+**Don't want to press it each time?** Turn on **Record every PC stream** under **More**. The app then starts and stops a recording with each stream over the PC adapter, as long as it's open. It's off until you turn it on.
+
 <img src="docs/stutter-cause.png" width="620" alt="One stutter on a timeline, with its likely cause and the readings behind it">
 
 | Cause it can find | What it points to |
@@ -128,7 +130,7 @@ Record a stream in the headset app too, and you can put both on one timeline. Th
 ![Late frames on the PC above the headset's signal, channel use and scans, with three pauses lining up with scans](docs/pc-both.png)
 
 1. Keep both apps open, and use the wireless adapter that came with the Steam Frame.
-2. In the headset app, press **Start recording** under **PC link > Stutter recorder**, then stream as usual.
+2. In the headset app, press **Start recording** under **PC link > Stutter recorder**, or turn on **Record every PC stream** under **More**. Then stream as usual.
 3. Stop streaming. A few seconds later, the headset's side appears in the Windows app by itself.
 
 The app finds the right stream by its time, and lines up the two clocks if they differ. Nothing is copied while you stream. If the Windows app wasn't open, it picks up your last five recordings the next time both apps are.
@@ -159,7 +161,7 @@ The app finds the right stream by its time, and lines up the two clocks if they 
 - **Small menu:** a wrist-sized version attached to your left controller. Move it with your right hand, the same way as the big one.
 - **Room:** in the room view, dims, clears or hides your real room behind the networks. In the room map it can be clear or dimmed, and starts clear so you can see where you walk. If you started without the room view, **See my room** turns it on.
 - **Scan now** and **Pause scans:** the app scans every 30 seconds unless you pause it.
-- **More:** hide network names before you share a screenshot, turn the update check on or off, or replay the guide.
+- **More:** hide network names before you share a screenshot, record every PC stream by itself, turn the update check on or off, or replay the guide.
 - **Exit VR** goes back to the app's window. **Quit app** closes everything, and saves a recording if one is running.
 
 ## Limits

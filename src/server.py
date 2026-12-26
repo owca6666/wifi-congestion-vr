@@ -8,13 +8,15 @@ if you press Update now.
 import argparse, bisect, glob, ipaddress, json, os, re, shutil, signal, socket, statistics, subprocess, sys, tempfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.9"
+VERSION = "1.10"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
 VERSION_URL = "https://raw.githubusercontent.com/owca6666/wifi-congestion-vr/main/VERSION"
 INSTALLER_URL = "https://raw.githubusercontent.com/owca6666/wifi-congestion-vr/main/install-wifi-congestion-vr.sh"
 REC_LIMIT = 3 * 3600  # a forgotten recording stops by itself
+AUTO_AFTER = 5       # busy checks in a row before a stream is recorded by itself, so a short burst does not count
+AUTO_WAIT = 60       # seconds without a stream before that recording stops, so a dropout does not split it
 CHROMIUM = "org.chromium.Chromium"
 SCAN_EVERY = 30      # seconds between scans
 LAG_IDLE = 3         # stop measuring lag when the page has not asked for this long
@@ -254,6 +256,10 @@ def save_json(name, val):
         print("Can't save %s: %s" % (name, e), flush=True)
 
 
+def save_setting(key, val):
+    save_json("settings.json", dict(load_json("settings.json", {}), **{key: val}))
+
+
 class Updates:
     """Optional: off until the person turns it on."""
 
@@ -266,7 +272,7 @@ class Updates:
 
     def set(self, on):
         self.on = on
-        save_json("settings.json", {"updates": on})
+        save_setting("updates", on)
         if on:
             self.check()
 
@@ -700,7 +706,7 @@ class Recorder:
         self.rows, self.when = old.get("rows", []), old.get("when")
         self.faults, self.log = old.get("faults", []), old.get("log")
         self.events = old.get("events", False)
-        self.on = self.busy = False
+        self.on = self.busy = self.auto = False     # auto: started by itself, so it stops by itself
         self.thread = None
         self.cache = (None, None)
         self.watch, self.gap = None, None
@@ -766,10 +772,11 @@ class Recorder:
             json.dump(for_pc(self.when, self.rows, self.faults, self.info()), f, separators=(",", ":"))
         return path
 
-    def start(self):
+    def start(self, auto=False):
         if self.on:
             return
         self.finish()
+        self.auto = auto
         self.rows, self.faults, self.log, self.channel = [], [], None, None
         self.when, self.on, self.events = time.time(), True, False
         self.thread = threading.Thread(target=self._run, daemon=True)
@@ -995,6 +1002,8 @@ class Scanner:
         self.updates = self.recorder = None
         self.quit = threading.Event()   # set by the Quit app button
         self.stream, self.streaming, self.devices, self.looked = StreamWatch(), None, {}, None
+        self.auto = bool(load_json("settings.json", {}).get("autorec"))    # record every PC stream
+        self.taken, self.seen_pc = False, -1e9      # this stream has had its recording; when it was last seen
 
     def interface(self):
         code, out, err = run(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device"])
@@ -1104,11 +1113,37 @@ class Scanner:
             self.devices = {"pc": pc["iface"] if pc else None, "home": home}
         self.streaming = self.stream.check(self.devices, now)
 
+    def auto_record(self, now):
+        """At most one recording for each PC stream, so pressing Stop is respected until the next one."""
+        rec = self.recorder
+        if self.streaming == "pc":
+            self.seen_pc = now
+        if now - self.seen_pc > AUTO_WAIT:
+            self.taken = False
+            if rec.on and rec.auto:
+                rec.stop()
+        elif rec.on:
+            self.taken = True
+        elif self.auto and not self.taken and self.stream.count.get("pc", 0) >= AUTO_AFTER:
+            self.taken = True
+            rec.start(auto=True)
+
+    def set_auto(self, on):
+        self.auto = on
+        save_setting("autorec", on)
+        if on:
+            self.taken = False
+        elif self.recorder.on and self.recorder.auto:
+            self.recorder.stop()
+
     def loop(self):
         while True:
             now = time.monotonic()
-            if now - self.last_client < IDLE_AFTER and self.last_client:
+            # The browser may slow the page down in the background, so recording by itself can't rely on it.
+            if self.auto or (now - self.last_client < IDLE_AFTER and self.last_client):
                 self.look_for_stream(now)
+                if self.recorder:
+                    self.auto_record(now)
             watched = now - self.last_client < IDLE_AFTER
             due = not self.last_try or now - self.last_try >= SCAN_EVERY
             # Hold routine scans while they would disturb a measurement.
@@ -1133,7 +1168,7 @@ class Scanner:
     def snapshot(self):
         with self.lock:
             s = dict(self.state)
-        s.update(paused=self.paused, scanning=self.scanning, streaming=self.streaming, version=VERSION,
+        s.update(paused=self.paused, scanning=self.scanning, streaming=self.streaming, version=VERSION, autorec=self.auto,
                  age=round(time.monotonic() - self.last_scan) if self.last_scan else None)
         if self.updates:
             s["update"] = self.updates.info()
@@ -1215,9 +1250,12 @@ def make_handler(scanner, port):
                 scanner.paused = self.path == "/api/pause"
             elif self.path in ("/api/updates/on", "/api/updates/off"):
                 scanner.updates.set(self.path.endswith("on"))
+            elif self.path in ("/api/autorec/on", "/api/autorec/off"):
+                scanner.set_auto(self.path.endswith("on"))
             elif self.path == "/api/updates/install":
                 scanner.updates.install()
             elif self.path == "/api/quit":
+                scanner.taken = True        # don't start another one on the way out
                 scanner.recorder.stop()
                 self.reply(200, {})
                 return scanner.quit.set()

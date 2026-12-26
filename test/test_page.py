@@ -72,7 +72,7 @@ try:
   ck("guide on first run",v.evaluate("tour")==0);v.screenshot(path="test/xrtour.png")
   for k in range(4):press(v,"tournext")
   press(v,"upyes",1500);ck("guide done, updates on",v.evaluate("tour===-1&&memory('toured')&&S.update.on"),v.evaluate("JSON.stringify(S.update)"));v.screenshot(path="test/xr.png")
-  press(v,"tab:more");press(v,"updates",600);ck("updates off",not v.evaluate("S.update.on"));press(v,"tab:net")
+  press(v,"tab:more");press(v,"updates",600);ck("updates off",not v.evaluate("S.update.on"));press(v,"autorec",600);on=v.evaluate("S.autorec");press(v,"autorec",600);ck("record every stream on, then off",on is True and v.evaluate("S.autorec") is False and not v.evaluate("S.update.on"));press(v,"tab:net")
   press(v,"pause",500);ck("pause",v.evaluate("S.paused"));press(v,"page:fix");ck("fix page",v.evaluate("page")=="fix");press(v,"page:")
   press(v,"tab:map")
   for i in range(6):v.evaluate("H.x+=.5;H.z-=.3");v.wait_for_timeout(1100)

@@ -189,7 +189,7 @@ async function pollState(){
     S=await call("api/state");misses=0;
     if(S.age!=null||S.error)loaded=true;
     if(S.version)document.title="Wi-Fi Congestion VR "+S.version;
-    const key=JSON.stringify([S.aps,S.error,S.paused,S.scanning,S.streaming,S.update,S.recording]);
+    const key=JSON.stringify([S.aps,S.error,S.paused,S.scanning,S.streaming,S.update,S.recording,S.autorec]);
     if(key!==stateKey){stateKey=key;rebuild()}
   }catch(e){
     if(!loaded&&!misses&&location.protocol==="file:")useDemo();
@@ -260,7 +260,8 @@ async function act(id){
   if(!demo&&(id==="recstart"||id==="recstop"))try{rec=await call(id==="recstart"?"api/rec/start":"api/rec/stop",true);S.recording=rec.on}catch(e){}
   if(!demo&&(id==="upyes"||id==="upno"||id==="updates")){const on=id==="upyes"||(id==="updates"&&!(S.update&&S.update.on));
     try{S=await call("api/updates/"+(on?"on":"off"),true)}catch(e){}}
-  if(demo&&/^(recst|up)/.test(id))notice="This is a preview, so that button does nothing here";
+  if(!demo&&id==="autorec")try{S=await call("api/autorec/"+(S.autorec?"off":"on"),true)}catch(e){}
+  if(demo&&/^(recst|up|autorec)/.test(id))notice="This is a preview, so that button does nothing here";
   if(demo&&id==="pause")S.paused=!S.paused;
   rebuild();
 }
@@ -632,14 +633,15 @@ function drawRecorder(dim){
     if(q.sent&&!q.on)L.splice(3,0,"Copied to the app on your PC.");
     L.slice(0,4).forEach((t,i)=>text(t,48,398+i*40,32,"#eaf1f7",i?400:600,1100));
     if(M.length)text(total+(total===1?" stutter":" stutters"),1152-150,84,32,"#ffffff",600);
-  }else wrap("Finds out why PC streaming stutters. Press Start recording, then play from your PC as usual and leave this app open in the background. When you come back, you'll see each stutter and what caused it.",48,150,34,1090,dim);
+  }else wrap("Finds out why PC streaming stutters. Press Start recording, then play from your PC as usual and leave this app open in the background. When you come back, you'll see each stutter and what caused it. The app can also record every stream by itself: turn that on under More.",48,150,34,1090,dim);
   buttonRow(row,540);
 }
 function drawMore(dim){
   const u=S.update||{},row=(i,t,sub,id,b)=>{const y=70+i*152;text(t,48,y,38,"#ffffff",600);wrap(sub,48,y+44,30,700,dim);button(id,b,820,y-26,332,88)};
   row(0,"Network names","Swap real names for numbers, so screenshots and clips are safe to share.","names",hideNames?"Show names":"Hide names");
-  row(1,"Update check",u.state==="done"?"Version "+(u.new||"")+" is installed. Press Quit app, then open it again to use it.":u.state==="failed"?"The update didn't work: "+u.problem+".":u.new?"Version "+u.new+" is out. It takes a few seconds and keeps your saved maps.":u.on?(u.failed?"Couldn't reach GitHub.":u.checked?"You have the newest version.":"Checking…")+" Looks on GitHub each time the app opens.":"Off. If on, the app looks for a new version on GitHub when it opens.",u.new&&u.state!=="done"?"install":"updates",u.new&&u.state!=="done"?(u.state==="working"?"Updating…":u.state==="failed"?"Try again":"Update now"):u.on?"Turn off":"Turn on");
-  row(2,"Quick guide","A one-minute tour of what everything means.","tour","Show guide");
+  row(1,"Record every PC stream",S.autorec?"On. Starts and stops with each stream over the PC adapter. Leave this app open.":"Off. If on, streams over the PC adapter are recorded by themselves while this app is open.","autorec",S.autorec?"Turn off":"Turn on");
+  row(2,"Update check",u.state==="done"?"Version "+(u.new||"")+" is installed. Press Quit app, then open it again to use it.":u.state==="failed"?"The update didn't work: "+u.problem+".":u.new?"Version "+u.new+" is out. It takes a few seconds and keeps your saved maps.":u.on?(u.failed?"Couldn't reach GitHub.":u.checked?"You have the newest version.":"Checking…")+" Looks on GitHub each time the app opens.":"Off. If on, the app looks for a new version on GitHub when it opens.",u.new&&u.state!=="done"?"install":"updates",u.new&&u.state!=="done"?(u.state==="working"?"Updating…":u.state==="failed"?"Try again":"Update now"):u.on?"Turn off":"Turn on");
+  row(3,"Quick guide","A one-minute tour of what everything means.","tour","Show guide");
 }
 const TOUR=[["Each shape is a Wi-Fi network","Wider shapes use more channels. Taller ones are stronger. Yours is green. Point at any shape for details."],
   ["Colour shows how crowded it is","The strip under the shapes goes from blue, which is quiet, to red, which is crowded. The numbers are Wi-Fi channels."],
