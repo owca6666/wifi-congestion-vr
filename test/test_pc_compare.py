@@ -47,7 +47,7 @@ try:
         ck("average and 1% low", all(x in g.inner_text("dl.facts").replace("\n", " ") for x in ("Average FPS 90", "1% low 71 FPS")) and "Average FPS, 1% low Not known 90, 71" in " ".join(table().split()), table())
         ck("draws the frame times", g.locator("svg[aria-label^='How long the game']").count() == 1 and g.locator("svg title", has_text="usually 6 ms, 31 ms at most").count() == 1)
         # pointing at the charts, zooming in, and the times in the list
-        r = g.locator(".plot").first.bounding_box(); X = lambda t: r["x"] + r["width"] * (52 + 888 * t / 1500) / 940; Y = r["y"] + 30; tip = lambda: g.inner_text("#tip"); view = lambda: g.evaluate("view")
+        g.locator(".plot").first.scroll_into_view_if_needed(); r = g.locator(".plot").first.bounding_box(); X = lambda t: r["x"] + r["width"] * (52 + 888 * t / 1500) / 940; Y = r["y"] + 30; tip = lambda: g.inner_text("#tip"); view = lambda: g.evaluate("view")
         g.mouse.move(X(160), Y); ck("details at a pause", all(x in tip() for x in ("90 ms pause at 2:40. Game slow: graphics card took 24 ms", "0.5% late or missing", "Game: usually 6 ms, 8 ms at most")), tip())
         ck("one line on every chart", g.evaluate("(()=>{const L=[...document.querySelectorAll('.plot .cur')].map(l=>l.getAttribute('visibility')+l.getAttribute('x1'));return L.length===2&&L[0]===L[1]&&L[0].startsWith('visible')})()"))
         g.mouse.move(X(504), Y); ck("details of a load", "Game loading" in tip(), tip())

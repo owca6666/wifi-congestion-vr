@@ -61,7 +61,7 @@ with sync_playwright() as pw:
     ck("sentence", "Of 4 noticeable pauses, 3 came while the headset was scanning for Wi-Fi, 1 came when the headset's signal dropped." in body and "2.6 s apart" in body, body)
     ck("table shows the headset", "Scanning for Wi-Fi, signal" in body and "Signal dropped, signal -7" in body)
     ck("report too", g.evaluate("report(st.session)").count("headset: Scanning for Wi-Fi") >= 3)
-    ck("same time scale", g.evaluate("(()=>{const [a,b]=document.querySelectorAll('.chart svg');const x=[...a.querySelectorAll('circle[r=\"6\"]')].map(c=>+c.getAttribute('cx')),y=[...b.querySelectorAll('line')].map(c=>+c.getAttribute('x1'));return JSON.stringify(x)===JSON.stringify(y)&&x.length===4&&a.getBoundingClientRect().width===b.getBoundingClientRect().width})()"))
+    ck("same time scale", g.evaluate("(()=>{const [a,b]=document.querySelectorAll('.chart svg');const x=[...a.querySelectorAll('circle[r=\"6\"]')].map(c=>+c.getAttribute('cx')),y=[...b.querySelectorAll('line:not(.cur)')].map(c=>+c.getAttribute('x1'));return JSON.stringify(x)===JSON.stringify(y)&&x.length===4&&a.getBoundingClientRect().width===b.getBoundingClientRect().width})()"))
     g.wait_for_timeout(4000)
     if OUT:
         b = g.locator(".chart").bounding_box(); g.screenshot(path=OUT + "/pc-both.png", full_page=True, clip=dict(x=0, y=b["y"] - 12, width=1040, height=b["height"] + 24))
