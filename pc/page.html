@@ -43,6 +43,13 @@ td.n{white-space:nowrap}
 #bar section{background:var(--card);border-radius:12px;padding:12px 16px;display:flex;align-items:center;gap:10px}
 #bar section>div{flex:1;min-width:0}#bar h2{font-size:15px;margin:0}#bar p{margin:2px 0 0;font-size:14px;line-height:1.4;color:var(--dim)}#bar p:empty{display:none}#bar .warn{color:var(--wifi)}#bar button,#bar .btn{flex:none}
 .chart svg+p{margin:18px 0 8px}
+.plot{cursor:crosshair;touch-action:pan-y;user-select:none}.plot .cur,.plot .sel{pointer-events:none}
+#plots:focus-visible{outline-offset:4px}
+#zoom{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;min-height:32px;margin:0 0 10px;color:var(--dim);font-size:15px}
+#zoom button{min-height:32px;padding:3px 12px;font-size:14px}
+#tip{position:absolute;z-index:2;width:max-content;max-width:min(340px,60%);background:#1d2f45;border:1px solid #4a617b;border-radius:8px;padding:8px 12px;font-size:14px;line-height:1.4;pointer-events:none;box-shadow:0 4px 16px #0008}
+#tip b{display:block;font-size:15px;font-variant-numeric:tabular-nums}#tip div{margin-top:2px}
+td button{min-height:0;padding:0;border:0;border-radius:3px;background:none;font-size:inherit;text-decoration:underline;text-decoration-color:#6d86a0;text-underline-offset:3px}td button:hover{background:none;text-decoration-color:var(--ink)}
 .empty{max-width:62ch;padding:32px 0}
 .against{display:block;margin:0 0 10px;color:var(--dim);font-size:14px}.against select{display:block;max-width:100%;margin-top:4px}
 td small{display:block;color:var(--dim);font-size:14px}
@@ -122,17 +129,17 @@ function paceLines(s){
 }
 /* the game's frame times, on the same time scale as the chart above */
 function paceChart(s,felt){
-  const W=940,L=52,H=92,B=H-6,p=s.pace,end=Math.max(s.secs,60),X=t=>L+(W-L)*Math.min(1,Math.max(0,t)/end),top=p.need*3,Y=v=>B-(B-6)*Math.min(1,v/top);
+  const W=PW,L=PL,H=92,B=H-6,p=s.pace,[from,to]=range(s),X=scale([from,to]),seen=(a,b)=>b>=from&&a<=to,top=p.need*3,Y=v=>B-(B-6)*Math.min(1,v/top);
   const g=sv("svg",{viewBox:`0 0 ${W} ${H}`,role:"img","aria-label":"How long the game worked on each frame over the same time"});
   g.append(sv("rect",{x:L,y:0,width:X(s.secs)-L,height:B,rx:3,fill:"#16263a"}));
-  for(const m of s.marks||[])if(m.kind==="load"){const r=sv("rect",{x:X(m.t),y:0,width:Math.max(2,X(m.to)-X(m.t)),height:B,fill:css("load"),"fill-opacity":.18});r.append(sv("title",{},clock(m.t)+": game loading"));g.append(r)}
-  for(const h of s.hiccups)if(h.ms>=felt||h.kind==="lost"||h.kind==="reset")g.append(sv("line",{x1:X(h.t),x2:X(h.t),y1:0,y2:B,stroke:"#ec4b4f","stroke-opacity":.45,"stroke-dasharray":"3 3"}));
+  for(const m of s.marks||[])if(m.kind==="load"&&seen(m.t,m.to)){const r=sv("rect",{x:X(m.t),y:0,width:Math.max(2,X(m.to)-X(m.t)),height:B,fill:css("load"),"fill-opacity":.18});r.append(sv("title",{},clock(m.t)+": game loading"));g.append(r)}
+  for(const h of s.hiccups)if(seen(h.t,h.t)&&(h.ms>=felt||h.kind==="lost"||h.kind==="reset"))g.append(sv("line",{x1:X(h.t),x2:X(h.t),y1:0,y2:B,stroke:"#ec4b4f","stroke-opacity":.45,"stroke-dasharray":"3 3"}));
   let d="",on=false;
-  p.pts.forEach(([usual,worst],i)=>{if(usual<0){on=false;return}
+  p.pts.forEach(([usual,worst],i)=>{if(usual<0||(i+1)*p.step<=from||i*p.step>=to){on=false;return}
     const x=X(i*p.step),w=Math.max(1.5,X((i+1)*p.step)-x-1),slow=worst>p.need*1.5,r=sv("rect",{x,y:Y(worst),width:w,height:Math.max(1,Y(usual)-Y(worst)),fill:slow?"#eef4f9":css("game"),"fill-opacity":slow?1:.45});
     r.append(sv("title",{},`${clock(i*p.step)}: usually ${ms(usual)}, ${ms(worst)} at most`));g.append(r);d+=(on?"L":"M")+(x+w/2).toFixed(1)+" "+Y(usual).toFixed(1);on=true});
   g.append(sv("path",{d,fill:"none",stroke:css("game"),"stroke-width":1.8}),sv("line",{x1:L,x2:W,y1:Y(p.need),y2:Y(p.need),stroke:"#a9bbcc","stroke-dasharray":"6 4"}),sv("text",{x:L-8,y:Y(p.need)+4,fill:"#a9bbcc","font-size":12,"text-anchor":"end"},ms(p.need)));
-  return g;
+  return plot(g,B);
 }
 /* what else was going on then. It says what happened, not that it was the cause */
 function around(s,from,to){
@@ -149,19 +156,20 @@ function skipped(s){const M=k=>(s.marks||[]).filter(m=>m.kind===k),menu=M("menu"
 function sawText(a){if(!a)return "Not recorded";const L=[];if(a.cause)L.push(SAW[a.cause][0]);if(a.signal!=null)L.push("signal "+Math.round(a.signal)+" dBm");if(a.others!=null)L.push("others "+Math.round(a.others)+"%");const t=L.join(", ")||"Nothing unusual";return t[0].toUpperCase()+t.slice(1)}
 /* the headset's readings, on the same time scale as the chart above */
 function headsetChart(s,felt){
-  const W=940,L=52,H=124,h=s.headset,end=Math.max(s.secs,60),X=t=>L+(W-L)*Math.min(1,Math.max(0,t)/end),x0=X(h.from),x1=X(h.to);
+  const W=PW,L=PL,H=124,h=s.headset,[from,to]=range(s),X=scale([from,to]),seen=(a,b)=>b>=from&&a<=to,x0=X(h.from),x1=X(h.to);
   const g=sv("svg",{viewBox:`0 0 ${W} ${H}`,role:"img","aria-label":"What the headset saw over the same time: signal, other networks on the channel, its own Wi-Fi scans and its stutters"});
   const lane=(y,k,t)=>g.append(sv("rect",{x:x0,y,width:Math.max(1,x1-x0),height:k,rx:3,fill:"#16263a"}),sv("text",{x:L-8,y:y+k/2+4,fill:"#a9bbcc","font-size":12,"text-anchor":"end"},t));
   lane(0,40,"Signal");lane(48,30,"Others");lane(86,10,"Scans");lane(104,14,"Stutters");
-  for(const k of s.hiccups)if(k.ms>=felt||k.kind==="lost"||k.kind==="reset")g.append(sv("line",{x1:X(k.t),x2:X(k.t),y1:0,y2:H-6,stroke:"#ec4b4f","stroke-opacity":.45,"stroke-dasharray":"3 3"}));
-  const Y=v=>38-36*Math.min(1,Math.max(0,(v+85)/50)),w=Math.max(1.2,(W-L)*h.step/end);let d="",on=false;
-  h.bins.forEach((b,i)=>{const x=X(i*h.step);
+  for(const k of s.hiccups)if(seen(k.t,k.t)&&(k.ms>=felt||k.kind==="lost"||k.kind==="reset"))g.append(sv("line",{x1:X(k.t),x2:X(k.t),y1:0,y2:H-6,stroke:"#ec4b4f","stroke-opacity":.45,"stroke-dasharray":"3 3"}));
+  const Y=v=>38-36*Math.min(1,Math.max(0,(v+85)/50));let d="",on=false;
+  h.bins.forEach((b,i)=>{if((i+1)*h.step<=from||i*h.step>=to){on=false;return}
+    const x=X(i*h.step),w=Math.max(1.2,X((i+1)*h.step)-x);
     if(b[0]==null)on=false;else{d+=(on?"L":"M")+(x+w/2).toFixed(1)+" "+Y(b[0]).toFixed(1);on=true}
     if(b[1]){const k=30*Math.min(100,b[1])/100;g.append(sv("rect",{x,y:78-k,width:w,height:k,fill:"var(--others)"}))}
     if(b[2])g.append(sv("rect",{x,y:86,width:Math.max(2.5,w),height:10,fill:"var(--scan)"}))});
   if(d)g.append(sv("path",{d,fill:"none",stroke:"var(--headset)","stroke-width":1.8}));
-  for(const m of h.moments){const c=sv("circle",{cx:X(m.t+m.secs/2),cy:111,r:5,fill:"#ec4b4f"});c.append(sv("title",{},clock(Math.max(0,m.t))+": "+(SAW[m.cause]?SAW[m.cause][0]:m.cause==="pc"?"The PC sent less video":"No clear cause")));g.append(c)}
-  return g;
+  for(const m of h.moments)if(seen(m.t,m.t+m.secs)){const c=sv("circle",{cx:X(m.t+m.secs/2),cy:111,r:5,fill:"#ec4b4f"});c.append(sv("title",{},clock(Math.max(0,m.t))+": "+(SAW[m.cause]?SAW[m.cause][0]:m.cause==="pc"?"The PC sent less video":"No clear cause")));g.append(c)}
+  return plot(g,H-6);
 }
 function bothSides(s){
   const h=s.headset,L=[],n=h.rough,q=h.reasons;
@@ -172,22 +180,73 @@ function bothSides(s){
   if(Math.abs(h.shift)>=.5)L.push(`The two clocks were ${one(Math.abs(h.shift))} s apart, so the recording was moved to match.`);
   return L.join(" ");
 }
+/* the charts share one time scale. view is the part zoomed in on, and at is the time pointed at */
+let shown=null,view=null,at=null,drag=null;
+const PW=940,PL=52,range=s=>view||[0,Math.max(s.secs,60)],scale=([a,b])=>t=>PL+(PW-PL)*Math.min(1,Math.max(0,(t-a)/(b-a)));
+/* adds the line that follows the pointer. The cover on top keeps the browser's own, slower tooltips away */
+function plot(g,h){g.setAttribute("class","plot");g.append(sv("rect",{class:"sel",x:0,y:0,width:0,height:h,fill:"#eef4f9","fill-opacity":.16}),sv("line",{class:"cur",y1:0,y2:h,stroke:"#eef4f9","stroke-width":1.2,visibility:"hidden"}),sv("rect",{width:PW,height:h,fill:"transparent"}));return g}
+/* what is known about one moment */
+function tipLines(s,t){
+  const [a,b]=range(s),near=(b-a)*9/(PW-PL),L=[],w=s.windows.find(w=>t>=w.t-w.len&&t<w.t);
+  for(const h of s.hiccups.filter(h=>Math.abs(h.t-t)<=near).sort((x,y)=>y.ms-x.ms).slice(0,2))L.push((h.kind==="lost"?"Connection lost":h.kind==="reset"?"Video restarted":Math.round(h.ms)+" ms pause")+" at "+clock(h.t)+(h.game?". "+gameText(h.game):""));
+  for(const m of s.marks||[]){if(m.kind==="start"||m.kind==="quit"){if(Math.abs(m.t-t)<=near)L.push(m.name+(m.kind==="start"?" started":" closed"))}
+    else if(t>=m.t-near/3&&t<=m.to+near/3)L.push({menu:"SteamVR menu open",load:"Game loading",restart:"The headset restarted the stream",standby:"Headset in standby"}[m.kind])}
+  if(w)L.push(w.bad?one(pct(w.bad,w.frames))+"% late or missing"+(w.start?", not counted":", mainly "+low(w.cause||"unclear")):"No late frames");
+  const p=s.pace&&s.pace.pts[Math.floor(t/s.pace.step)];if(p&&p[0]>=0)L.push(`Game: usually ${ms(p[0])}, ${ms(p[1])} at most`);
+  if(w&&w.pc&&loadText(w.pc))L.push("PC: "+loadText(w.pc));
+  const h=s.headset,q=h&&t>=h.from&&t<=h.to&&h.bins[Math.floor(t/h.step)];
+  if(q){const M=[];if(q[0]!=null)M.push("signal "+Math.round(q[0])+" dBm");if(q[1]!=null)M.push("others "+Math.round(q[1])+"%");if(q[2])M.push("scanning");if(M.length)L.push("Headset: "+M.join(", "))}
+  return [...new Set(L)];
+}
+function point(){
+  const box=$("plots");if(!box||!shown)return;const X=scale(range(shown)),tip=$("tip"),on=at!=null,S=drag&&drag.moved?[X(Math.min(drag.from,at)),X(Math.max(drag.from,at))]:[0,0];
+  for(const g of box.querySelectorAll(".plot")){const c=g.querySelector(".cur"),e=g.querySelector(".sel");c.setAttribute("visibility",on?"visible":"hidden");if(on){c.setAttribute("x1",X(at));c.setAttribute("x2",X(at))}e.setAttribute("x",S[0]);e.setAttribute("width",S[1]-S[0])}
+  tip.hidden=!on;if(!on)return;
+  tip.replaceChildren(...(S[1]?[el("b",{},clock(Math.min(drag.from,at))+" to "+clock(Math.max(drag.from,at)))]:[el("b",{},clock(at)),...tipLines(shown,at).map(x=>el("div",{},x))]));
+  // beside the line, on whichever side has more room
+  const g=box.querySelector(".plot").getBoundingClientRect(),r=box.getBoundingClientRect(),x=(g.left-r.left+g.width*X(at)/PW)/r.width*100,left=X(at)>PW/2;
+  tip.style.left=left?"auto":`calc(${x}% + 12px)`;tip.style.right=left?`calc(${100-x}% + 12px)`:"auto";tip.style.top=(g.top-r.top)/r.height*100+"%";
+}
+/* shows from a to b, or the whole session */
+function zoom(a,b){
+  const s=shown,end=Math.max(s.secs,60);
+  if(a==null)view=null;else{const n=Math.min(end,Math.max(10,b-a));a=Math.min(Math.max(0,(a+b-n)/2),end-n);view=n>=end?null:[a,a+n]}
+  if(at!=null&&view)at=Math.min(view[1],Math.max(view[0],at));draw();point();
+}
+const timeAt=(g,e)=>{const r=g.getBoundingClientRect(),[a,b]=range(shown),k=((e.clientX-r.left)/r.width*PW-PL)/(PW-PL);return Math.min(shown.secs,a+(b-a)*Math.min(1,Math.max(0,k)))};
+const plotOf=e=>e.target.closest&&e.target.closest(".plot");
+document.addEventListener("pointermove",e=>{
+  if(drag){at=timeAt(drag.g,e);drag.moved=drag.moved||Math.abs(e.clientX-drag.x)>4;return point()}
+  const g=plotOf(e);if(g)at=timeAt(g,e);else if(at==null||!plotOf.on)return;else at=null;plotOf.on=!!g;point()});
+document.addEventListener("pointerdown",e=>{const g=plotOf(e);if(!g||e.button)return;e.preventDefault();$("plots").focus({preventScroll:true,focusVisible:false});at=timeAt(g,e);drag={g,x:e.clientX,from:at};g.setPointerCapture(e.pointerId)});
+const drop=e=>{const d=drag;drag=null;if(!d)return;if(d.moved&&e.type==="pointerup"){const to=timeAt(d.g,e);zoom(Math.min(d.from,to),Math.max(d.from,to))}point()};
+document.addEventListener("pointerup",drop);document.addEventListener("pointercancel",drop);
+document.addEventListener("dblclick",e=>{if(plotOf(e))zoom()});
+document.documentElement.addEventListener("pointerleave",()=>{if(!drag&&plotOf.on){at=null;plotOf.on=false;point()}});
+document.addEventListener("click",e=>{const b=e.target.closest("[data-from]");if(!b)return;const a=+b.dataset.from,z=+b.dataset.to;at=(a+z)/2;zoom(a-30,z+30);const p=$("plots");if(p.getBoundingClientRect().top<0)p.scrollIntoView({block:"start"})});
+document.addEventListener("keydown",e=>{
+  if(e.target.id!=="plots"||e.ctrlKey||e.altKey||e.metaKey)return;const [a,b]=range(shown),end=Math.min(b,shown.secs);
+  if(e.key==="ArrowLeft"||e.key==="ArrowRight")at=at==null?(a+end)/2:Math.min(end,Math.max(a,at+(e.key==="ArrowLeft"?-1:1)*(b-a)/(e.shiftKey?20:200)));
+  else if(e.key==="Enter"&&at!=null)zoom(at-(b-a)/6,at+(b-a)/6);
+  else if(e.key==="Escape"){at=null;zoom()}
+  else return;
+  e.preventDefault();point()});
 const NS="http://www.w3.org/2000/svg",sv=(t,a,...k)=>{const e=document.createElementNS(NS,t);for(const x in a)e.setAttribute(x,a[x]);e.append(...k);return e};
 function chart(s,felt){
-  const marks=s.marks||[],W=940,B=marks.length?74:52,H=158+B,L=52,T=10,end=Math.max(s.secs,60),X=t=>L+(W-L)*Math.min(1,Math.max(0,t)/end);
+  const marks=s.marks||[],W=PW,B=marks.length?74:52,H=158+B,L=PL,T=10,[from,to]=range(s),end=to-from,X=scale([from,to]),seen=(a,b)=>b>=from&&a<=to;
   const top=Math.max(2,...s.windows.filter(w=>!w.start).map(w=>pct(w.bad,w.frames))),max=top<=5?5:top<=10?10:top<=25?25:100,Y=v=>T+(H-B-T)*(1-Math.min(v,max)/max);
   const g=sv("svg",{viewBox:`0 0 ${W} ${H}`,role:"img","aria-label":"Share of late or missing frames over the session, coloured by main cause"});
   for(const v of [0,max/2,max])g.append(sv("line",{x1:L,x2:W,y1:Y(v),y2:Y(v),stroke:"#26394f"}),sv("text",{x:L-8,y:Y(v)+4,fill:"#a9bbcc","font-size":12,"text-anchor":"end"},v+"%"));
-  for(const w of s.windows){const v=pct(w.bad,w.frames);if(!w.bad)continue;const x=X(w.t-w.len)+.5,r=sv("rect",{x,width:Math.max(2,X(w.t)-x-1),y:Math.min(Y(v),Y(0)-2),height:Math.max(2,Y(0)-Y(v)),rx:2,fill:w.start?"#34485e":css(w.cause||"unclear")});
+  for(const w of s.windows){const v=pct(w.bad,w.frames);if(!w.bad||w.t<=from||w.t-w.len>=to)continue;const x=X(w.t-w.len)+.5,r=sv("rect",{x,width:Math.max(2,X(w.t)-x-1),y:Math.min(Y(v),Y(0)-2),height:Math.max(2,Y(0)-Y(v)),rx:2,fill:w.start?"#34485e":css(w.cause||"unclear")});
     r.append(sv("title",{},clock(w.t-w.len)+" to "+clock(w.t)+": "+one(v)+"% late or missing"+(w.start?" (not counted: the stream was starting, or the headset was in standby)":", mainly "+low(w.cause||"unclear"))+(w.pc?". "+loadText(w.pc):"")+(around(s,w.t-w.len,w.t)?". "+around(s,w.t-w.len,w.t):"")));g.append(r)}
   const y=180;g.append(sv("text",{x:L-8,y:y+4,fill:"#a9bbcc","font-size":12,"text-anchor":"end"},"Pauses"));
-  for(const h of s.hiccups){const big=h.ms>=felt||h.kind==="lost"||h.kind==="reset",c=sv("circle",{cx:X(h.t),cy:y,r:big?6:3,fill:big?"#ec4b4f":"#f2b233"});c.append(sv("title",{},clock(h.t)+": "+(h.kind==="lost"?"connection lost":h.kind==="reset"?"video restarted":Math.round(h.ms)+" ms pause")));g.append(c)}
+  for(const h of s.hiccups)if(seen(h.t,h.t)){const big=h.ms>=felt||h.kind==="lost"||h.kind==="reset",c=sv("circle",{cx:X(h.t),cy:y,r:big?6:3,fill:big?"#ec4b4f":"#f2b233"});c.append(sv("title",{},clock(h.t)+": "+(h.kind==="lost"?"connection lost":h.kind==="reset"?"video restarted":Math.round(h.ms)+" ms pause")));g.append(c)}
   if(marks.length){const at=y+14;g.append(sv("text",{x:L-8,y:at+9,fill:"#a9bbcc","font-size":12,"text-anchor":"end"},"Game"),sv("rect",{x:L,y:at,width:X(s.secs)-L,height:10,rx:3,fill:"#16263a"}));
-    const over=m=>["menu","restart","standby"].indexOf(m.kind);for(const m of [...marks].sort((a,b)=>over(a)-over(b))){const x=X(m.t),c=m.kind==="load"||over(m)>=0?sv("rect",{x,y:at,width:Math.max(3,X(m.to)-x),height:10,rx:2,fill:css(m.kind)}):sv("line",{x1:x,x2:x,y1:T,y2:at+10,stroke:"#eef4f9","stroke-opacity":.6,"stroke-dasharray":"2 4"});
+    const over=m=>["menu","restart","standby"].indexOf(m.kind);for(const m of [...marks].sort((a,b)=>over(a)-over(b)))if(seen(m.t,m.to)){const x=X(m.t),c=m.kind==="load"||over(m)>=0?sv("rect",{x,y:at,width:Math.max(3,X(m.to)-x),height:10,rx:2,fill:css(m.kind)}):sv("line",{x1:x,x2:x,y1:T,y2:at+10,stroke:"#eef4f9","stroke-opacity":.6,"stroke-dasharray":"2 4"});
       c.append(sv("title",{},clock(m.t)+": "+(m.kind==="menu"?"SteamVR menu open for "+Math.max(1,Math.round(m.to-m.t))+" s":m.kind==="load"?"game loading":m.kind==="restart"?"the headset restarted the stream":m.kind==="standby"?"headset in standby for "+Math.max(1,Math.round(m.to-m.t))+" s":m.name+(m.kind==="start"?" started":" closed"))));g.append(c)}}
-  const step=[15,30,60,120,300,600,1200,1800,3600].find(v=>end/v<=9)||7200;
-  for(let t=0;t<=end;t+=step)g.append(sv("text",{x:X(t),y:H-6,fill:"#a9bbcc","font-size":12,"text-anchor":t?"middle":"start"},clock(t)));
-  return g;
+  const step=[1,2,5,10,15,30,60,120,300,600,1200,1800,3600].find(v=>end/v<=9)||7200;
+  for(let t=Math.ceil(from/step)*step;t<=to;t+=step)g.append(sv("text",{x:X(t),y:H-6,fill:"#a9bbcc","font-size":12,"text-anchor":X(t)>L+14?"middle":"start"},clock(t)));
+  return plot(g,H-20);
 }
 /* the sessions before this one, and the one to compare it with */
 function earlier(s){const L=opened||!st?[]:st.sessions,i=L.findIndex(x=>x.when===s.when);return i<0?[]:L.slice(i+1)}
@@ -209,10 +268,12 @@ function bitrates(R,game){
 }
 let hold=0;     // drawing again would close the list, so wait while someone is choosing from it
 function draw(){
+  if(drag)return;
   if(Date.now()<hold&&$("against")||$("note")&&document.activeElement===$("note"))return;
-  const s=opened?opened[0]:st&&st.session,b=$("body"),felt=st?st.feltMs:50,k=JSON.stringify([s,st&&st.log,st&&st.linked,st&&st.streaming,opened&&opened.length,against,st&&st.rates]);
+  const s=opened?opened[0]:st&&st.session,b=$("body"),felt=st?st.feltMs:50,k=JSON.stringify([s,st&&st.log,st&&st.linked,st&&st.streaming,opened&&opened.length,against,st&&st.rates,s&&shown&&shown.when===s.when?view:null]);
   const L=opened?opened.map((x,i)=>({id:"file"+i,when:x.when,secs:x.secs,verdict:x.verdict,game:x.game,note:x.note})):st?st.sessions:[];
   if(k===key)return;key=k;
+  if(!s||!shown||shown.when!==s.when)view=at=null;shown=s;
   $("live").hidden=!(st&&st.streaming)||!!opened;$("copy").hidden=!s;
   const p=$("pick");p.hidden=L.length<2&&!opened;p.replaceChildren(...L.map(x=>el("option",{value:x.id},(x.live?"Now: ":"")+played(x)+noted(x))),...(opened?[el("option",{value:"back"},"Back to my sessions")]:[]));if(!opened&&chosen)p.value=chosen;
   if(!s){b.replaceChildren(el("div",{class:"empty"},el("p",{id:"verdict"},st&&!st.log?"SteamVR's streaming log wasn't found":"No streams yet"),
@@ -225,13 +286,15 @@ function draw(){
   if(!opened&&!s.live&&s.verdict!=="waiting")out.push(mine(s));
   if(s.advice.length)out.push(el("h2",{},s.verdict==="minor"?"If you want it smoother":"What to try"),el("ol",{class:"advice"},...s.advice.map(a=>el("li",{},el("b",{},a.title),el("span",{},a.how)))));
   const left=el("div"),right=el("div");out.push(el("div",{class:"cols"},left,right));
-  left.append(el("h2",{},"Through the session"),el("div",{class:"chart"},chart(s,felt),el("div",{class:"key"},...s.causes.map(c=>el("span",{},el("i",{style:"background:"+css(c.cause)}),CAUSE[c.cause][0]+" ("+c.n+")")),el("span",{},el("i",{style:"background:#ec4b4f;border-radius:50%"}),"Pause you may notice"),...[["menu","SteamVR menu open"],["load","Game loading"],["restart","Headset restarted the stream"],["standby","Headset in standby"]].filter(([k])=>(s.marks||[]).some(m=>m.kind===k)).map(([k,t])=>el("span",{},el("i",{style:"background:"+css(k)}),t)),...((s.marks||[]).some(m=>m.kind==="start"||m.kind==="quit")?[el("span",{},el("i",{style:"width:0;height:14px;border-left:2px dashed #a9bbcc;border-radius:0"}),"Game started or closed")]:[])),el("p",{class:"note"},"Small bars and small dots are normal on any wireless stream."),...(restarts(s)?[el("p",{class:"note"},restarts(s))]:[]),...(s.skipped?[el("p",{class:"note"},skipped(s))]:[]),
+  const whole=el("button",{id:"whole"},"Show the whole session");whole.onclick=()=>zoom();
+  left.append(el("h2",{},"Through the session"),el("div",{id:"zoom"},...(view?[el("span",{},"Showing "+clock(view[0])+" to "+clock(view[1])),whole]:[el("span",{},"Point at the charts for details. Drag across them to zoom in.")])),
+    el("div",{class:"chart",id:"plots",tabindex:0,role:"group","aria-label":"Charts of the session. Left and right move through it, Enter zooms in, and Escape shows all of it"},el("div",{id:"tip",role:"status",hidden:""}),chart(s,felt),el("div",{class:"key"},...s.causes.map(c=>el("span",{},el("i",{style:"background:"+css(c.cause)}),CAUSE[c.cause][0]+" ("+c.n+")")),el("span",{},el("i",{style:"background:#ec4b4f;border-radius:50%"}),"Pause you may notice"),...[["menu","SteamVR menu open"],["load","Game loading"],["restart","Headset restarted the stream"],["standby","Headset in standby"]].filter(([k])=>(s.marks||[]).some(m=>m.kind===k)).map(([k,t])=>el("span",{},el("i",{style:"background:"+css(k)}),t)),...((s.marks||[]).some(m=>m.kind==="start"||m.kind==="quit")?[el("span",{},el("i",{style:"width:0;height:14px;border-left:2px dashed #a9bbcc;border-radius:0"}),"Game started or closed")]:[])),el("p",{class:"note"},"Small bars and small dots are normal on any wireless stream."),...(restarts(s)?[el("p",{class:"note"},restarts(s))]:[]),...(s.skipped?[el("p",{class:"note"},skipped(s))]:[]),
     ...(s.pace?[el("p",{},el("b",{},"The game's frame times")),paceChart(s,felt),el("div",{class:"key"},...[["var(--game)","Usual frame"],["#eef4f9","Slow frame"]].map(([c,t])=>el("span",{},el("i",{style:"background:"+c}),t)),el("span",{},el("i",{style:"width:14px;height:0;border-top:2px dashed #a9bbcc;border-radius:0"}),"What the game has for each frame")),el("ul",{class:"note"},...paceLines(s).map(x=>el("li",{},x)))]:[]),
     ...(s.headset?[el("p",{},el("b",{},"From the headset")),headsetChart(s,felt),el("div",{class:"key"},...[["headset","Signal, higher is better"],["others","Other networks using the channel"],["scan","Headset scanning"]].map(([k,t])=>el("span",{},el("i",{style:"background:"+css(k)}),t))),el("p",{class:"note"},bothSides(s))]:[])));
   if(!s.headset&&!s.live&&!opened&&s.verdict!=="waiting")left.append(el("p",{class:"note"},st.linked?"The headset app is connected. If you record a stream there too, it's added here by itself.":"Record your streams in the headset app too, and its side is added here by itself when the stream ends. That works through the Steam Frame's wireless adapter, while the headset app is open."));
   const M=moments(s,felt);
-  if(M.length)left.append(el("h2",{},"Moments to look at"),el("div",{class:"tablewrap"},el("table",{},el("thead",{},el("tr",{},...["When","What happened","Main cause","This PC at the time",...(s.headset?["The headset at the time"]:[])].map(t=>el("th",{},t)))),el("tbody",{},...M.map(m=>el("tr",{},
-    el("td",{class:"n"},m.end?clock(m.t)+" to "+clock(m.end):clock(m.t)),el("td",{},m.what,...(around(s,m.t,m.end||m.t)?[el("small",{},around(s,m.t,m.end||m.t)+".")]:[])),el("td",{},el("span",{class:"dot",style:"background:"+css(m.cause)}),CAUSE[m.cause][0]+(m.also?", "+low(m.also):"")),el("td",{},loadText(m.pc)||(m.game?"":"Not recorded"),...(m.game?[el("small",{},gameText(m.game))]:[])),...(s.headset?[el("td",{},sawText(m.hs))]:[])))))),
+  if(M.length)left.append(el("h2",{},"Moments to look at"),el("div",{class:"tablewrap"},el("table",{},el("thead",{},el("tr",{},...["When","What happened","Main cause","This PC at the time",...(s.headset?["The headset at the time"]:[])].map(t=>el("th",{},t)))),el("tbody",{},...M.map((m,i)=>el("tr",{},
+    el("td",{class:"n"},el("button",{id:"when"+i,"data-from":m.t,"data-to":m.end||m.t,title:"Show on the charts"},m.end?clock(m.t)+" to "+clock(m.end):clock(m.t))),el("td",{},m.what,...(around(s,m.t,m.end||m.t)?[el("small",{},around(s,m.t,m.end||m.t)+".")]:[])),el("td",{},el("span",{class:"dot",style:"background:"+css(m.cause)}),CAUSE[m.cause][0]+(m.also?", "+low(m.also):"")),el("td",{},loadText(m.pc)||(m.game?"":"Not recorded"),...(m.game?[el("small",{},gameText(m.game))]:[])),...(s.headset?[el("td",{},sawText(m.hs))]:[])))))),
     ...(M.some(m=>m.pc)?[]:[el("p",{class:"note"},"This app wasn't open during this stream, so it doesn't know how busy the PC was. Open it before you play next time, or let it start with SteamVR.")]));
   const E=earlier(s),other=E.find(x=>x.id===against);
   if(E.length&&s.frames&&s.verdict!=="waiting"){const q=other||E[0],pauses=s.felt/(s.secs/600),short=Math.min(q.secs,s.secs)<300,c=(a,b,m)=>short||Math.abs(a-b)<m?"":a<b?"better":"worse";
@@ -244,7 +307,7 @@ function draw(){
   if(!opened&&st.rates&&st.rates.length>1)right.append(...bitrates(st.rates,s.game));
   right.append(el("h2",{},"What the causes mean"),el("div",{class:"tablewrap"},el("table",{},el("tbody",{},...Object.entries(CAUSE).map(([k,[a,d]])=>el("tr",{},el("td",{class:"n"},el("span",{class:"dot",style:"background:"+css(k)}),a),el("td",{},d)))))),
     el("p",{class:"note"},"These come from SteamVR's own labels, grouped by this app. One frame can have more than one cause. The first 15 seconds and the shutdown are left out, because they always look rough."));
-  const at=document.activeElement,back=b.contains(at)&&at.id;b.replaceChildren(...out);if(back&&$(back))$(back).focus({preventScroll:true});
+  const was=document.activeElement,back=b.contains(was)&&was.id,seen=was&&was.matches(":focus-visible");b.replaceChildren(...out);if(back&&($(back)||back==="whole"&&$("plots")))($(back)||$("plots")).focus({preventScroll:true,focusVisible:seen});point();
 }
 function pickOther(E,other){
   const p=el("select",{id:"against"},el("option",{value:""},"The one before: "+listed(E[0])),...E.slice(1).map(x=>el("option",{value:x.id},listed(x))));

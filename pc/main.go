@@ -26,7 +26,7 @@ import (
 
 const (
 	appName = "Wi-Fi Congestion for PC"
-	version = "1.9.1"
+	version = "1.10.0"
 	port    = 47814
 	keep    = 100 // finished sessions to remember
 )
