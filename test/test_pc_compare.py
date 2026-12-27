@@ -43,7 +43,7 @@ try:
         g.select_option("#against", index=2); ck("too short to judge", "at least 5 minutes" in g.inner_text("#body") and cls() == 0)
         g.select_option("#against", index=1); g.select_option("#pick", index=1); g.wait_for_timeout(500)
         rep = g.evaluate("report(st.session)"); ck("how the game did at each pause", g.locator("td small").all_inner_texts() == ["Game kept up, 8 ms at most", "Game slow: graphics card took 24 ms"] and "Game slow: graphics card took 24 ms" in rep, g.locator("td small").all_inner_texts())
-        ck("sums up the frame times", all(x in y for y in (g.inner_text("#body"), rep) for x in ("At 90 Hz, the game has 11 ms for each frame. It kept up at 1 of 2 pauses", "It was slow at the other. The game averaged 90 FPS, and 71 FPS over its slowest 1% of frames.", "one slow moment of its own, 31 ms at 5:02. That came from the game, not the Wi-Fi.")), rep)
+        ck("sums up the frame times", all(x in " ".join(y.split()) for y in (g.inner_text("#body"), rep) for x in ("At 90 Hz, the game has 11 ms for each frame. It kept up at 1 of 2 pauses", "It was slow at the other. The game averaged 90 FPS, and 71 FPS over its slowest 1% of frames.", "one slow moment of its own, 31 ms at 5:02. That came from the game, not the Wi-Fi.")), rep)
         ck("average and 1% low", all(x in g.inner_text("dl.facts").replace("\n", " ") for x in ("Average FPS 90", "1% low 71 FPS")) and "Average FPS, 1% low Not known 90, 71" in " ".join(table().split()), table())
         ck("draws the frame times", g.locator("svg[aria-label^='How long the game']").count() == 1 and g.locator("svg title", has_text="usually 6 ms, 31 ms at most").count() == 1)
         ck("kept for another session", "18 Dec" in table() and cls() == 2 and len(g.locator("#against option").all()) >= 2, table())
@@ -51,6 +51,9 @@ try:
         ck("never a later one, and no list for just one", "Compared with the session before" in t and "17 Dec" in t and g.locator("#against").count() == 0, t[:300])
         g.select_option("#pick", index=3); g.wait_for_timeout(500); ck("the oldest has nothing to compare with", "Compared with" not in g.inner_text("#body"))
         g.select_option("#pick", index=0); g.wait_for_timeout(500); g.select_option("#against", index=0); ck("back to the one before", head() == "Compared with the session before" and "19 Dec" in table())
+        side = "(()=>{const [a,b]=[...document.querySelector('.cols').children].map(e=>e.getBoundingClientRect());return b.left>=a.right&&document.documentElement.scrollWidth<=innerWidth})()"
+        ck("one column", not g.evaluate(side))
+        for w, h in ((1540, 1000), (2560, 1400), (3440, 1400)): g.set_viewport_size(dict(width=w, height=h)); g.wait_for_timeout(300); ck("side by side at %d" % w, g.evaluate(side))
         g.set_viewport_size(dict(width=420, height=800)); g.wait_for_timeout(300); ck("fits a narrow window", g.evaluate("document.documentElement.scrollWidth<=420"))
     # the bitrates of one game, and what the user says about a session
     app.kill(); app.wait()
