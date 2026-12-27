@@ -119,7 +119,7 @@ case "$IN_STEAM" in
 esac
 NEW=$(python3 "$DIR/server.py" --version)
 if [ -n "$OLD" ] && [ "$OLD" != "$NEW" ]; then say "Updated from version $OLD to $NEW. If the app was open, close it first."; else say "Version $NEW."; fi
-say "Installed. Open \"Wi-Fi Congestion VR\" from the desktop's application menu, then press Enter VR."
+say "Installed. Open \"Wi-Fi Congestion VR\" from the desktop's application menu."
 if [ -n "$ADDED" ]; then
   echo "It should also appear in your Steam library, under Non-Steam."
 else

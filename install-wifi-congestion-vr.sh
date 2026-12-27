@@ -175,7 +175,7 @@ if you press Update now.
 import argparse, bisect, glob, ipaddress, json, os, re, shutil, signal, socket, statistics, subprocess, sys, tempfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.16"
+VERSION = "1.17"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
@@ -1656,6 +1656,39 @@ button:hover{filter:brightness(1.1)}
 button:focus-visible{outline:3px solid #fff;outline-offset:2px}
 button[hidden]{display:none}
 #msg{max-width:62ch;margin:0;background:#0b111acc;padding:8px 12px;border-radius:8px}
+#app{position:fixed;inset:0;overflow:auto;background:#0b111a;font-size:17px;line-height:1.5}
+#app[hidden],#app [hidden]{display:none!important}
+#app .in{max-width:1500px;margin:0 auto;padding:20px 28px 48px}
+#app header{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;margin-bottom:18px}
+#app header h1{font-size:19px;margin:0 auto 0 0}
+#app button{min-height:44px;padding:9px 18px;font-weight:400;background:#22344a;color:#eef4f9}
+#app button:hover{filter:none;background:#2c435e}
+#app button.go{background:#5ef0c0;color:#06231a;font-weight:600}#app button.go:hover{background:#7ff5cf}
+#app button:focus-visible{outline:3px solid #5ef0c0;outline-offset:2px}
+#app nav{display:flex;flex-wrap:wrap;gap:6px;border-bottom:1px solid #26394f;margin-bottom:26px}
+#app nav button{background:none;border-radius:8px 8px 0 0;border-bottom:3px solid transparent;color:#a9bbcc}
+#app nav button:hover{background:#16243a;color:#eef4f9}#app nav button[aria-current=page]{color:#eef4f9;border-color:#5ef0c0;font-weight:600}
+#app h2{font-size:32px;line-height:1.2;margin:0 0 6px;font-weight:650}#app h3{font-size:20px;margin:34px 0 10px}
+#app p{margin:0 0 10px}.dim{color:#a9bbcc;max-width:78ch}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin:18px 0 0}
+#app dl{display:flex;flex-wrap:wrap;gap:10px 40px;margin:20px 0 0}#app dt{color:#a9bbcc;font-size:15px}#app dd{margin:0;font-size:21px;font-weight:600;font-variant-numeric:tabular-nums}
+#app ol{list-style:none;margin:18px 0 0;padding:0;counter-reset:a}#app ol li{counter-increment:a;position:relative;padding:12px 0 12px 48px;border-top:1px solid #26394f}
+#app ol li::before{content:counter(a);position:absolute;left:0;top:13px;width:30px;height:30px;border-radius:50%;background:#22344a;display:grid;place-items:center;font-weight:600}
+#app ol.advice li:first-child::before{background:#5ef0c0;color:#06231a}#app ol b{display:block}#app ol span{color:#a9bbcc}
+.card{background:#101b2a;border-radius:12px;padding:14px 18px;margin:0 0 14px;position:relative}
+.card.set{display:flex;gap:18px;align-items:center;max-width:900px}.card.set>div{flex:1}.card.set b{display:block}.card.set span{color:#a9bbcc}
+.card svg{display:block;width:100%;height:auto;overflow:visible}
+.top{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline;margin-bottom:6px}.top b{font-size:19px}.top span{color:#a9bbcc}.top .say{color:#eef4f9;font-weight:600}
+.dot{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:8px}
+.wrap{overflow-x:auto}#app table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+#app th{text-align:left;font-weight:500;color:#a9bbcc;font-size:15px}#app th,#app td{padding:9px 16px 9px 0;border-bottom:1px solid #26394f;vertical-align:top}
+#app tr.hot td{background:#16243a}#app .good{color:#5ef0c0}#app .bad{color:#f2b233}
+#app td button{min-height:0;padding:0;background:none;border-radius:3px;text-decoration:underline;text-decoration-color:#6d86a0;text-underline-offset:3px}#app td button[aria-pressed=true]{color:#5ef0c0}
+.meter{display:inline-block;width:150px;height:14px;border-radius:4px;background:#22364e;overflow:hidden;vertical-align:-1px;margin-right:12px}.meter i{display:block;height:100%}
+#tip,.tip{position:absolute;z-index:2;width:max-content;max-width:min(340px,60%);background:#1d2f45;border:1px solid #4a617b;border-radius:8px;padding:8px 12px;font-size:15px;line-height:1.4;pointer-events:none;box-shadow:0 4px 16px #0008}#tip b,.tip b{display:block}
+.key{display:flex;flex-wrap:wrap;gap:4px 20px;margin-top:10px;color:#a9bbcc;font-size:15px}.key i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:7px;vertical-align:-1px}
+@media(min-width:1150px){.cols{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:0 44px;align-items:start}#app .cols>div>h3:first-child{margin-top:0}}
+@media(max-width:1149px){.cols>div+div{margin-top:34px}}
 </style>
 </head>
 <body>
@@ -1665,8 +1698,15 @@ button[hidden]{display:none}
   <button id="ar" class="alt" hidden>Enter VR and see my room</button>
   <p id="msg" role="status">Checking for a headset…</p>
 </div>
+<div id="app" hidden><div class="in">
+<header><h1>Wi-Fi Congestion VR</h1><button data-act="quit">Quit app</button></header>
+<nav id="tabs" aria-label="Pages"></nav>
+<p id="status" class="dim" role="status"></p>
+<main id="body"></main>
+</div></div>
 <script>
 "use strict";
+const flat3d=location.hash==="#3d";
 /* ---------- constants ---------- */
 const RAD=Math.PI/180, R=3;
 const BANDS=[
@@ -1698,7 +1738,7 @@ const pct=v=>Math.round(v*100)+"%";
 let S={aps:[],survey:{},error:null,paused:false,scanning:false,age:null},link=null,demo=false,loaded=false;
 let mode="spectrum",metric="signal",lag=null,hover=null,tiles=new Map(),dirty=true,notice="";
 /* menu: which tab is open, and which page inside it */
-let tab="net",page="",small=false,tour=-1,rec=null,cmp=null,count=null,picked=0;
+let tab="net",page="",small=false,tour=-1,tourFrom=0,rec=null,cmp=null,count=null,picked=0;
 const memory=(k,d)=>{try{const v=JSON.parse(localStorage.getItem(k));return v==null?d:v}catch(e){return d}};
 const remember=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));return true}catch(e){return false}};
 let hideNames=memory("hideNames",false),maps=memory("maps",[]);
@@ -1881,9 +1921,10 @@ async function pollLag(){
   setTimeout(pollLag,400);
 }
 async function pollRec(){
-  if(!demo&&loaded&&tab==="pc"&&page.startsWith("rec")&&(page==="rec"||!rec))try{rec=await call("api/rec");dirty=true}catch(e){}
-  setTimeout(pollRec,1500);
+  if(!demo&&loaded&&(!xr&&!flat3d?wtab==="rec":tab==="pc"&&page.startsWith("rec")&&(page==="rec"||!rec)))try{rec=await call("api/rec");dirty=true}catch(e){}
+  clearTimeout(pollRec.t);pollRec.t=setTimeout(pollRec,1500);
 }
+pollRec.now=()=>{clearTimeout(pollRec.t);pollRec()};
 async function act(id){
   notice="";
   if(id==="mode")id=tab==="map"?"tab:net":"tab:map";
@@ -1899,7 +1940,7 @@ async function act(id){
   if(id==="recstart")moment=0;
   if(id==="names"){hideNames=!hideNames;remember("hideNames",hideNames)}
   if(id==="small")small=!small;
-  if(id==="tour")tour=0;
+  if(id==="tour")tour=tourFrom=0;
   if(id==="tournext")tour++;
   if(id==="tourskip"||id==="upyes"||id==="upno"){tour=-1;remember("toured",true)}
   if(id==="save"){if(tiles.size)countdown("save",saveMap);else notice="Walk around first, then save the map"}
@@ -1949,8 +1990,10 @@ const toLocal=(f,p,w)=>{const q=w?sub(p,f.p):p,c=Math.cos(f.yaw),s=Math.sin(f.ya
 const baseY=()=>ring.eye-.62;
 
 /* ---------- WebGL ---------- */
-const cv=document.getElementById("gl"),gl=cv.getContext("webgl2",{antialias:true,alpha:false,xrCompatible:true});
-if(!gl){document.getElementById("msg").textContent="This browser can't draw 3D. Turn on hardware acceleration and reload.";throw Error("no webgl2")}
+const cv=document.getElementById("gl"),real=cv.getContext("webgl2",{antialias:true,alpha:false,xrCompatible:true});
+/* without 3D only the room map is lost, so the window gets one that does nothing */
+const gl=real||new Proxy({},{get:()=>()=>1});
+if(!real&&flat3d){document.getElementById("msg").textContent="This browser can't draw 3D. Turn on hardware acceleration and reload.";throw Error("no webgl2")}
 function prog(v,f){
   const p=gl.createProgram();
   for(const [t,s] of [[gl.VERTEX_SHADER,v],[gl.FRAGMENT_SHADER,f]]){const h=gl.createShader(t);gl.shaderSource(h,"#version 300 es\nprecision highp float;"+s);gl.compileShader(h);if(!gl.getShaderParameter(h,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(h));gl.attachShader(p,h)}
@@ -2002,10 +2045,11 @@ const ringMesh=new Mesh(),ringText=new Texts(),floorMesh=new Mesh(),tileMesh=new
 const topOf=a=>.1+1.15*quality(a.dbm);
 function profile(a,f){const h=a.width/2,s=Math.min(a.width*.14,6),d=Math.abs(f-a.centre);if(d>=h+s)return 0;if(d<=h-s)return 1;const k=(h+s-d)/(2*s);return k*k*(3-2*k)}
 function tangent(a){return [Math.cos(a),0,Math.sin(a)]}
+function paintNets(aps,me){netColor=new Map();let nc=0;for(const a of aps){const k=a.ssid||a.bssid;if(!netColor.has(k))netColor.set(k,sameRouter(a,me)?YOU:NETS[nc++%NETS.length])}}
 function buildRing(){
   const y0=baseY(),me=mine(),aps=[...S.aps].sort((a,b)=>b.dbm-a.dbm),taken=[];
   // colours go by network name, so one router keeps its colour on every band
-  netColor=new Map();let nc=0;for(const a of aps){const k=a.ssid||a.bssid;if(!netColor.has(k))netColor.set(k,sameRouter(a,me)?YOU:NETS[nc++%NETS.length])}
+  paintNets(aps,me);
   const wall=(p,q,lo,hi,c,r=R+.03)=>ringMesh.quad(pol(r,p,lo),pol(r,q,lo),pol(r,q,hi),pol(r,p,hi),c,c,c,c);
   for(const b of BANDS){
     // solid panel, so nothing in the room shows through behind the networks
@@ -2094,9 +2138,10 @@ function tileLook(t){
   const ms=latencyOf(t);return {c:t.got/t.sent<.8?ramp(1):lagColor(ms),s:ms<10?ms.toFixed(1):String(Math.round(ms))};
 }
 /* best place to play: strong signal and low latency count equally */
-function bestSpot(){
+const bestSpot=()=>bestOf(tiles.values());
+function bestOf(tiles){
   let best=null,n=0;
-  for(const t of tiles.values()){
+  for(const t of tiles){
     if(t.d==null)continue;n++;
     const ms=latencyOf(t);if(t.sent&&(ms==null||t.got/t.sent<.8))continue;
     const q=ms==null?quality(t.d)*.8:.5*quality(t.d)+.5*(1-clamp(Math.log(Math.max(ms,3)/3)/Math.log(20),0,1));
@@ -2245,13 +2290,9 @@ function drawTimeline(q,y,h,sel){
   q.buckets.forEach((b,i)=>{const x=48+i*w,k=(h-10)*b[b[3]?0:1]/top;dx.fillStyle=b[3]?"#ec4b4f":"#4d8fc4";dx.fillRect(x,y+h-k,Math.max(1.5,w-.8),k);if(b[2]){dx.fillStyle="#f2b233";dx.fillRect(x,y+h+4,w+.5,10)}});
   if(sel&&q.secs){const x=48+1104*Math.min(1,(sel.t+sel.secs/2)/q.secs)*Math.min(1,q.buckets.length/60);dx.fillStyle="#ffffff";dx.fillRect(x-2,y-8,4,h+8);dx.beginPath();dx.moveTo(x-14,y-22);dx.lineTo(x+14,y-22);dx.lineTo(x,y-4);dx.fill()}
 }
-function drawMoment(dim){
-  const q=rec,m=q.moments[moment=clamp(moment,0,q.moments.length-1)],e=m.e,n=q.norm||{},[title,fix]=CAUSES[m.cause];
-  text("Stutter "+(moment+1)+" of "+q.moments.length+",  "+clock(m.t)+" into the recording",48,64,32,dim,600);
-  drawTimeline(q,100,70,m);
-  text((m.cause==="unknown"?"":m.sure?"Very likely: ":"Possibly: ")+title,48,238,40,"#ffffff",600,1104);
-  wrap(fix,48,284,29,1104,"#eaf1f7");
-  const bad="#f2b233",L=[["Lasted",m.secs+" s",0],["Stream speed",e.speed+"% of normal",e.speed<60]];
+/* the readings at one stutter: name, value, and whether it stands out */
+function momentRows(q,m){
+  const e=m.e,n=q.norm||{},L=[["Lasted",m.secs+" s",0],["Stream speed",e.speed+"% of normal",e.speed<60]];
   if(q.log)L.push(["Video lost",e.abort+e.dropped?(e.abort+e.dropped===1?"once":(e.abort+e.dropped)+" times"):e.retry?"repaired in time":"none",e.abort+e.dropped],["Video decoder",e.stuck?"got stuck":"fine",e.stuck]);
   if(e.gap)L.push(["Data paused for",e.gap+" ms",1]);
   if(e.sig!=null)L.push(["Signal",Math.round(e.sig)+" dBm"+(n.sig!=null&&Math.abs(n.sig-e.sig)>=3?", usually "+Math.round(n.sig):""),m.cause==="weak"]);
@@ -2259,22 +2300,36 @@ function drawMoment(dim){
   if(e.others!=null)L.push(["Others on channel",e.others+"%"+(n.others!=null&&Math.abs(n.others-e.others)>=5?", usually "+Math.round(n.others)+"%":""),m.cause==="busy"]);
   if(e.home!=null)L.push(["Downloads",Math.round(e.home)+" Mbit/s",m.cause==="download"]);
   if(e.cpu!=null)L.push(["Headset load",e.cpu+"%"+(e.hot?", slowed by heat":""),m.cause==="hot"]);
+  return L;
+}
+function drawMoment(dim){
+  const q=rec,m=q.moments[moment=clamp(moment,0,q.moments.length-1)],[title,fix]=CAUSES[m.cause];
+  text("Stutter "+(moment+1)+" of "+q.moments.length+",  "+clock(m.t)+" into the recording",48,64,32,dim,600);
+  drawTimeline(q,100,70,m);
+  text((m.cause==="unknown"?"":m.sure?"Very likely: ":"Possibly: ")+title,48,238,40,"#ffffff",600,1104);
+  wrap(fix,48,284,29,1104,"#eaf1f7");
+  const bad="#f2b233",L=momentRows(q,m);
   L.slice(0,10).forEach(([k,v,hot],i)=>{const x=48+(i%2)*560,y=370+(i>>1)*35;text(k,x,y,28,dim);text(v,x+260,y,28,hot?bad:"#ffffff",600,290)});
   buttonRow([["mprev","Previous"],["mnext","Next"],["page:rec","Back"]],540);
 }
 let older=0;
-function drawRecCompare(dim){
-  const q=rec,P=q.past,p=P[older=clamp(older,0,P.length-1)],by={};q.moments.forEach(m=>by[m.cause]=(by[m.cause]||0)+1);
+/* the latest recording next to an earlier one, per 10 minutes */
+function recCompare(q,p){
+  const by={};q.moments.forEach(m=>by[m.cause]=(by[m.cause]||0)+1);
   const now={when:q.when,stream:q.stream||0,typical:q.typical,total:q.total||0,bad:q.moments.reduce((a,m)=>a+m.secs,0),causes:by,channel:q.channel};
-  const rate=x=>x.stream?x.total/(x.stream/600):0,a=rate(p),b=rate(now),short=Math.min(p.stream,now.stream)<300;
-  const word=short?"Too short to be sure":b<=a*.7&&a-b>=.5?"Fewer stutters than before":b>=a*1.4&&b-a>=.5?"More stutters than before":"About the same as before";
-  text(word,48,84,44,short?"#f2b233":word[0]==="F"?"#5ef0c0":word[0]==="M"?"#f2b233":"#ffffff",600);
-  text(short?"Stream for at least 5 minutes each time for a fair comparison.":"Counted per 10 minutes, so different lengths compare fairly.",48,130,29,dim);
-  text(dateOf(p.when*1000),620,186,30,dim,600);text("Latest",920,186,30,dim,600);
+  const rate=x=>x.stream?x.total/(x.stream/600):0,a=rate(p),b=rate(now),short=Math.min(p.stream,now.stream)<300,good=!short&&b<=a*.7&&a-b>=.5,bad=!short&&!good&&b>=a*1.4&&b-a>=.5;
   const top=x=>{const k=Object.entries(x.causes).sort((a,b)=>b[1]-a[1])[0];return k?SHORT[k[0]]:"none"};
-  [["Stutters per 10 min",a.toFixed(1),b.toFixed(1),b-a],["Time affected",...[p,now].map(x=>(x.stream?100*x.bad/x.stream:0).toFixed(1)+"%"),(now.stream?now.bad/now.stream:0)-(p.stream?p.bad/p.stream:0)],
-    ["Main cause",top(p),top(now),0],["Usual speed",p.typical+" Mbit/s",now.typical+" Mbit/s",0],["PC channel",p.channel||"?",now.channel||"?",0],["Streamed",...[p,now].map(x=>Math.round(x.stream/60)+" min"),0]]
-    .forEach(([k,x,y,d],i)=>{const h=238+i*50;text(k,48,h,32,dim);text(String(x),620,h,32,"#ffffff",600,280);text(String(y),920,h,32,!short&&d<0?"#5ef0c0":!short&&d>0?"#f2b233":"#ffffff",600,240)});
+  return {p,short,good,bad,word:short?"Too short to be sure":good?"Fewer stutters than before":bad?"More stutters than before":"About the same as before",
+    note:short?"Stream for at least 5 minutes each time for a fair comparison.":"Counted per 10 minutes, so different lengths compare fairly.",
+    rows:[["Stutters per 10 min",a.toFixed(1),b.toFixed(1),b-a],["Time affected",...[p,now].map(x=>(x.stream?100*x.bad/x.stream:0).toFixed(1)+"%"),(now.stream?now.bad/now.stream:0)-(p.stream?p.bad/p.stream:0)],
+      ["Main cause",top(p),top(now),0],["Usual speed",p.typical+" Mbit/s",now.typical+" Mbit/s",0],["PC channel",p.channel||"?",now.channel||"?",0],["Streamed",...[p,now].map(x=>Math.round(x.stream/60)+" min"),0]]};
+}
+function drawRecCompare(dim){
+  const P=rec.past,{p,short,good,bad,word,note,rows}=recCompare(rec,P[older=clamp(older,0,P.length-1)]);
+  text(word,48,84,44,short||bad?"#f2b233":good?"#5ef0c0":"#ffffff",600);
+  text(note,48,130,29,dim);
+  text(dateOf(p.when*1000),620,186,30,dim,600);text("Latest",920,186,30,dim,600);
+  rows.forEach(([k,x,y,d],i)=>{const h=238+i*50;text(k,48,h,32,dim);text(String(x),620,h,32,"#ffffff",600,280);text(String(y),920,h,32,!short&&d<0?"#5ef0c0":!short&&d>0?"#f2b233":"#ffffff",600,240)});
   buttonRow((P.length>1?[["olderrec","Pick another"]]:[]).concat([["page:rec","Back"]]),540);
 }
 const SHORT={scan:"Headset scans",weak:"Weak signal",busy:"Busy channel",download:"Downloads",decoder:"Decoder",hot:"Headset load",loss:"Wi-Fi hiccups",pc:"Less from PC",unknown:"Unclear"};
@@ -2304,6 +2359,9 @@ function drawRecorder(dim){
   }else wrap("Finds out why PC streaming stutters. Press Start recording, then play from your PC as usual and leave this app open in the background. When you come back, you'll see each stutter and what caused it. The app can also record every stream by itself: turn that on under More.",48,150,34,1090,dim);
   buttonRow(row,540);
 }
+const READY="Nothing here should get in the way of your stream.",CHECKOFF="The PC link is off. To check its channel too, start streaming, then check again.",CHECKMORE="Some of it couldn't be checked. Try again in a moment.",
+  PCNOT6="The PC link is not on 6 GHz right now. Put the headset's home Wi-Fi on 5 GHz, so the adapter can use 6 GHz.",PCFINE="You don't need to change anything. If streaming still stutters, check that the adapter has a clear view of the headset.";
+const pcSteps=ch=>["Steam Settings > Remote Play","Wireless Streaming Adapter","Advanced: set Channel to "+ch,"Restart the Steam Frame","Come back here to check it"];
 function drawCheck(dim){
   const row=[["page:","PC channel"],["check",chk&&chk.busy?"Checking…":"Check again"]];
   if(!chk||chk.busy){text("Checking your setup",48,84,44,"#ffffff",600);wrap("This can take up to 20 seconds.",48,150,34,1090,dim)}
@@ -2311,18 +2369,22 @@ function drawCheck(dim){
   else{
     const {bad,rows,sure,off,old}=setup(),f=bad[0];
     text(f?f.t:sure?"Ready":"Nothing to fix so far",48,84,44,f?"#f2b233":sure?"#5ef0c0":"#ffffff",600,1104);
-    wrap(f?f.how:sure?"Nothing here should get in the way of your stream.":off?"The PC link is off. To check its channel too, start streaming, then check again.":"Some of it couldn't be checked. Try again in a moment.",48,138,32,1104,"#eaf1f7");
+    wrap(f?f.how:sure?READY:off?CHECKOFF:CHECKMORE,48,138,32,1104,"#eaf1f7");
     rows.forEach(([k,v,ok],i)=>{const y=276+i*68;dx.fillStyle=ok==null?"#4a6480":ok?"#5ef0c0":"#f2b233";dx.beginPath();dx.roundRect(48,y-34,14,48,7);dx.fill();text(k,84,y,34,dim,400,380);text(v,480,y,34,"#ffffff",600,672)});
     if(old)text("The channel reading is "+old+" minutes old, because scans wait during a stream.",48,490,28,dim,400,1104);
   }
   buttonRow(row,540);
 }
+/* name, what it does, button, what the button says */
+function settings(){
+  const u=S.update||{};
+  return [["Network names","Swap real names for numbers, so screenshots and clips are safe to share.","names",hideNames?"Show names":"Hide names"],
+    ["Record every PC stream",S.autorec?"On. Starts and stops with each stream over the PC adapter. Leave this app open.":"Off. If on, streams over the PC adapter are recorded by themselves while this app is open.","autorec",S.autorec?"Turn off":"Turn on"],
+    ["Update check",u.state==="done"?"Version "+(u.new||"")+" is installed. Press Quit app, then open it again to use it.":u.state==="failed"?"The update didn't work: "+u.problem+".":u.new?"Version "+u.new+" is out. It takes a few seconds and keeps your saved maps.":u.on?(u.failed?"Couldn't reach GitHub.":u.checked?"You have the newest version.":"Checking…")+" Looks on GitHub each time the app opens.":"Off. If on, the app looks for a new version on GitHub when it opens.",u.new&&u.state!=="done"?"install":"updates",u.new&&u.state!=="done"?(u.state==="working"?"Updating…":u.state==="failed"?"Try again":"Update now"):u.on?"Turn off":"Turn on"],
+    ["Quick guide","A one-minute tour of what everything means.","tour","Show guide"]];
+}
 function drawMore(dim){
-  const u=S.update||{},row=(i,t,sub,id,b)=>{const y=70+i*152;text(t,48,y,38,"#ffffff",600);wrap(sub,48,y+44,30,700,dim);button(id,b,820,y-26,332,88)};
-  row(0,"Network names","Swap real names for numbers, so screenshots and clips are safe to share.","names",hideNames?"Show names":"Hide names");
-  row(1,"Record every PC stream",S.autorec?"On. Starts and stops with each stream over the PC adapter. Leave this app open.":"Off. If on, streams over the PC adapter are recorded by themselves while this app is open.","autorec",S.autorec?"Turn off":"Turn on");
-  row(2,"Update check",u.state==="done"?"Version "+(u.new||"")+" is installed. Press Quit app, then open it again to use it.":u.state==="failed"?"The update didn't work: "+u.problem+".":u.new?"Version "+u.new+" is out. It takes a few seconds and keeps your saved maps.":u.on?(u.failed?"Couldn't reach GitHub.":u.checked?"You have the newest version.":"Checking…")+" Looks on GitHub each time the app opens.":"Off. If on, the app looks for a new version on GitHub when it opens.",u.new&&u.state!=="done"?"install":"updates",u.new&&u.state!=="done"?(u.state==="working"?"Updating…":u.state==="failed"?"Try again":"Update now"):u.on?"Turn off":"Turn on");
-  row(3,"Quick guide","A one-minute tour of what everything means.","tour","Show guide");
+  settings().forEach(([t,sub,id,b],i)=>{const y=70+i*152;text(t,48,y,38,"#ffffff",600);wrap(sub,48,y+44,30,700,dim);button(id,b,820,y-26,332,88)});
 }
 const TOUR=[["Each shape is a Wi-Fi network","Wider shapes use more channels. Taller ones are stronger. Yours is green. Point at any shape for details."],
   ["Colour shows how crowded it is","The strip under the shapes goes from blue, which is quiet, to red, which is crowded. The numbers are Wi-Fi channels."],
@@ -2331,7 +2393,7 @@ const TOUR=[["Each shape is a Wi-Fi network","Wider shapes use more channels. Ta
   ["Check for new versions?","If you say yes, the app looks at a version number on GitHub when it opens. Nothing about you or your Wi-Fi is sent. You can change this under More."]];
 function drawTour(){
   const [t,sub]=TOUR[tour],last=tour===TOUR.length-1;
-  text((tour+1)+" of "+TOUR.length,48,84,30,DIMTEXT);text(t,48,148,50,"#ffffff",600,1100);wrap(sub,48,218,38,1090,"#eaf1f7");
+  text((tour+1-tourFrom)+" of "+(TOUR.length-tourFrom),48,84,30,DIMTEXT);text(t,48,148,50,"#ffffff",600,1100);wrap(sub,48,218,38,1090,"#eaf1f7");
   const hump=(x,w,h,c)=>{dx.beginPath();dx.moveTo(x,690);dx.bezierCurveTo(x+w*.15,690,x+w*.1,690-h,x+w*.25,690-h);dx.lineTo(x+w*.75,690-h);dx.bezierCurveTo(x+w*.9,690-h,x+w*.85,690,x+w,690);dx.fillStyle=css(mix(PANEL,c,.5));dx.fill();dx.strokeStyle=css(c);dx.lineWidth=8;dx.stroke()};
   if(tour===0){hump(200,460,250,YOU);hump(520,260,150,NETS[0]);hump(840,160,190,NETS[1])}
   if(tour===1){for(let i=0;i<60;i++){dx.fillStyle=css(ramp(i/59));dx.fillRect(150+i*15,480,15.5,80)}text("Quiet",150,620,38);dx.textAlign="right";text("Crowded",1050,620,38);dx.textAlign="left"}
@@ -2351,6 +2413,7 @@ function drawSmall(){ // wrist-sized: one reading, two buttons, a bar to move it
   button("small","Bigger",30,274,280,116,40);
   if(mode==="map")button("metric",metric==="lag"?"Signal":"Latency",330,274,280,116,40);else button("tab:map","Room map",330,274,280,116,40);
 }
+function statusText(){const u=S.update||{};return demo?"Example data, not your Wi-Fi":S.error&&S.aps.length?S.error:u.state==="done"?"Updated. Press Quit app, then open it again.":u.new?"Version "+u.new+" is available. See "+(xr||flat3d?"More":"Settings")+".":S.recording?"Recording streaming quality. Wi-Fi scans wait.":mode==="map"?"Wi-Fi scans wait while the room map is open":S.paused?"Scans paused. Signal strength stays live.":S.streaming==="pc"?"PC stream running, so Wi-Fi scans wait":S.streaming?"Busy download or stream, so Wi-Fi scans wait":S.age==null?"":"Scans every 30 seconds"}
 function buildDesk(){
   dx.setTransform(1,0,0,1,0,0);dx.clearRect(0,0,DW,DH);dx.textBaseline="alphabetic";dx.textAlign="left";buttons=[];
   if(isSmall()){drawSmall();deskTex=texture(dc,deskTex);return}
@@ -2373,14 +2436,14 @@ function buildDesk(){
     const o=pcOptions();
     text("PC adapter channel",48,84,44,"#ffffff",600);
     if(!o)wrap(!S.pc||!S.pc.freq?"The PC link is off. Start streaming from your PC, then press Scan now to compare channels."
-      :"The PC link is not on 6 GHz right now. Put the headset's home Wi-Fi on 5 GHz, so the adapter can use 6 GHz.",48,150,34,1090,dim);
+      :PCNOT6,48,150,34,1090,dim);
     else{
       text(o.move?"Channel "+o.best.ch+" looks quieter than "+S.pc.channel:"Channel "+S.pc.channel+" is already a good choice",48,136,34,o.move?"#5ef0c0":dim,600,1100);
       o.list.forEach((x,i)=>{const y=204+i*52;
         text(String(x.ch),48,y,34,"#ffffff",600);dx.fillStyle="#22364e";dx.fillRect(120,y-25,220,28);dx.fillStyle=css(ramp(x.l));dx.fillRect(120,y-25,Math.max(8,220*x.l),28);
         text(verdict(x.l)+(x.now?", now":o.move&&x===o.best?", best":""),358,y,30,x.now||(o.move&&x===o.best)?"#ffffff":dim,x.now||(o.move&&x===o.best)?600:400,215)});
-      if(o.move)["1. Steam Settings > Remote Play","2. Wireless Streaming Adapter","3. Advanced: set Channel to "+o.best.ch,"4. Restart the Steam Frame","5. Come back here to check it"].forEach((t,i)=>text(t,610,204+i*52,31,"#eaf1f7",400,550));
-      else wrap("You don't need to change anything. If streaming still stutters, check that the adapter has a clear view of the headset.",610,204,32,530,dim);
+      if(o.move)pcSteps(o.best.ch).forEach((t,i)=>text(i+1+". "+t,610,204+i*52,31,"#eaf1f7",400,550));
+      else wrap(PCFINE,610,204,32,530,dim);
     }
     const row=[["check","Check my setup"],["page:rec","Stutter recorder"]];if(!demo)row.push(["scan",S.scanning?"Scanning…":"Scan now"]);buttonRow(row,540);
   }else if(page==="fix"){
@@ -2410,7 +2473,7 @@ function buildDesk(){
   dx.restore();
   buttonRow(xr?[["room",!see?"See my room":mode==="map"?["Room clear","Room dimmed"][mapDim]:["Room dimmed","Room clear","Room hidden"][dimStep]],["small","Small menu"],["centre","Recentre"],["exit","Exit VR"],["quit","Quit app"]].filter(k=>k[0]!=="room"||see||arOK)
     :[["names",hideNames?"Show names":"Hide names"],["tour","Show guide"],["quit","Quit app"]],742);
-  const st=notice||(demo?"Example data, not your Wi-Fi":S.error&&S.aps.length?S.error:u.state==="done"?"Updated. Press Quit app, then open it again.":u.new?"Version "+u.new+" is available. See More.":S.recording?"Recording streaming quality. Wi-Fi scans wait.":mode==="map"?"Wi-Fi scans wait while the room map is open":S.paused?"Scans paused. Signal strength stays live.":S.streaming==="pc"?"PC stream running, so Wi-Fi scans wait":S.streaming?"Busy download or stream, so Wi-Fi scans wait":S.age==null?"":"Scans every 30 seconds");
+  const st=notice||statusText();
   text(st,48,874,30,!notice&&(demo||S.error||u.new)?"#f2b233":dim,400,840);
   if(S.version){dx.textAlign="right";text("Version "+S.version,DW-48,874,30,dim);dx.textAlign="left"}
   deskTex=texture(dc,deskTex);
@@ -2502,7 +2565,7 @@ function flatView(){
 }
 function flatRay(ev){const f=flatView(),x=ev.clientX/innerWidth*2-1,y=1-ev.clientY/innerHeight*2;return norm(add(add(f.fwd,f.right,x*f.ty*f.as),f.up,y*f.ty))}
 function flatFrame(){
-  if(xr)return;
+  if(xr||!flat3d)return;
   const dpr=Math.min(devicePixelRatio||1,2),w=Math.round(innerWidth*dpr),h=Math.round(innerHeight*dpr);
   if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h}
   if(mouse&&!drag){const p=pick(flatEye,flatRay(mouse));setHover([p]);cv.classList.toggle("hit",!!(p.btn||p.ap))}
@@ -2518,7 +2581,7 @@ cv.addEventListener("pointerdown",e=>{drag={x:e.clientX,y:e.clientY,yaw,pitch,mo
 cv.addEventListener("pointermove",e=>{mouse=e;if(!drag)return;const x=e.clientX-drag.x,y=e.clientY-drag.y;if(Math.hypot(x,y)>6)drag.moved=true;
   if(drag.moved){yaw=drag.yaw-x*.004;pitch=clamp(drag.pitch+y*.004,-1.3,1)}});
 cv.addEventListener("pointerup",e=>{const d=drag;drag=null;mouse=e;if(d&&!d.moved){const p=pick(flatEye,flatRay(e));setHover([p]);if(p.btn)act(p.btn)}});
-addEventListener("keydown",e=>{const k={ArrowLeft:[-.1,0],ArrowRight:[.1,0],ArrowUp:[0,.1],ArrowDown:[0,-.1]}[e.key];if(k){yaw+=k[0];pitch=clamp(pitch+k[1],-1.3,1)}if(e.key==="m")act("mode")});
+addEventListener("keydown",e=>{if(!flat3d)return;const k={ArrowLeft:[-.1,0],ArrowRight:[.1,0],ArrowUp:[0,.1],ArrowDown:[0,-.1]}[e.key];if(k){yaw+=k[0];pitch=clamp(pitch+k[1],-1.3,1)}if(e.key==="m")act("mode")});
 
 /* ---------- headset ---------- */
 const msg=document.getElementById("msg"),bV=document.getElementById("vr"),bA=document.getElementById("ar");
@@ -2534,9 +2597,9 @@ async function enter(kind){
     try{space=await s.requestReferenceSpace("local-floor")}
     catch(e){floor=false;space=(await s.requestReferenceSpace("local")).getOffsetReferenceSpace(new XRRigidTransform({x:0,y:-1.6,z:0}))}
     space.addEventListener("reset",()=>{wantCentre=true;sid=newSid();cmp=count=null;if(tiles.size){tiles.clear();notice="The headset reset its position, so the room map was cleared"}dirty=true});
-    xr=s;see=kind==="immersive-ar";wantCentre=true;tiles.clear();cmp=count=wrist=null;sid=newSid();hover=hotBtn=null;notice=floor?"":"Floor height is a guess on this device";if(!memory("toured",false))tour=0;
+    xr=s;see=kind==="immersive-ar";wantCentre=true;tiles.clear();cmp=count=wrist=null;sid=newSid();hover=hotBtn=null;notice=floor?"":"Floor height is a guess on this device";if(!memory("toured",false))tour=tourFrom=flat3d?0:2;
     s.addEventListener("end",()=>{endGrab();look=null;xr=null;ring={p:[0,0,0],yaw:0,eye:1.6};desk={p:[0,0,0],yaw:0};wantCentre=false;notice="";tiles.clear();cmp=count=wrist=null;tour=-1;rayMesh.up();hover=hotBtn=null;dirty=true;requestAnimationFrame(flatFrame);
-      if(toAR){toAR=false;enter("immersive-ar")}});
+      if(toAR){toAR=false;enter("immersive-ar")}else leaveMap()});
     const start=e=>{
       const p=e.frame.getPose(e.inputSource.targetRaySpace,space);if(!p)return;
       const m=p.transform.matrix,h=pick(xf(m,[0,0,0],1),norm(xf(m,[0,0,-1],0)));
@@ -2546,8 +2609,11 @@ async function enter(kind){
     for(const t of ["selectend","squeezeend"])s.addEventListener(t,stop);
     s.addEventListener("select",e=>{if(grab)return;const p=e.frame.getPose(e.inputSource.targetRaySpace,space);if(!p)return;const m=p.transform.matrix,h=pick(xf(m,[0,0,0],1),norm(xf(m,[0,0,-1],0)));if(h.btn)act(h.btn)});
     s.requestAnimationFrame(xrFrame);
-  }catch(e){msg.textContent=kind==="immersive-ar"?"The room view didn't start. Press Enter VR and see my room to try again.":"VR didn't start: "+(e.message||e)+". Close other VR apps and try again.";if(xr)xr.end();}
+  }catch(e){msg.textContent=kind==="immersive-ar"?"The room view didn't start. Press "+bA.textContent+" to try again.":"VR didn't start: "+(e.message||e)+". Close other VR apps and try again.";if(xr)xr.end();else leaveMap()}
 }
+/* The room map holds Wi-Fi scans and keeps asking the router for latency, so only VR has it open. */
+function leaveMap(){if(!flat3d){tab="net";page="";mode="spectrum";small=false;wkey="";dirty=true}}
+function openMap(kind){if(!flat3d)act("tab:map");enter(kind)}
 function yawOf(m){const f=xf(m,[0,0,-1],0),u=xf(m,[0,1,0],0),v=Math.hypot(f[0],f[2])>.3?f:f[1]<0?u:[-u[0],0,-u[2]];return Math.atan2(-v[0],-v[2])}
 function xrFrame(t,fr){
   if(!xr)return;
@@ -2590,16 +2656,182 @@ function xrFrame(t,fr){
   if(dirty)refresh();
   for(const v of pose.views){const p=layer.getViewport(v);if(!p)continue;gl.viewport(p.x,p.y,p.width,p.height);drawScene(mul(v.projectionMatrix,v.transform.inverse.matrix),see)}
 }
-bV.onclick=()=>enter("immersive-vr");bA.onclick=()=>enter("immersive-ar");
+bV.onclick=()=>openMap("immersive-vr");bA.onclick=()=>openMap("immersive-ar");
 async function detect(){
   const has=k=>navigator.xr?navigator.xr.isSessionSupported(k).catch(()=>false):false;
   const v=await has("immersive-vr"),a=await has("immersive-ar");
-  arOK=a;bV.hidden=!v;bA.hidden=!a;
+  arOK=a&&!!real;bV.hidden=!v||!real;bA.hidden=!arOK;
+  if(!flat3d){msg.textContent=v||a?"":"VR isn't available in this browser. It needs SteamOS 0.5 or newer and Chromium 157 or newer. Everything else works without it.";dirty=true;return}
   if(v||a)msg.textContent="Or look around here first: drag to turn, point at a hump for details.";
   else if(location.protocol==="file:")msg.textContent="Preview with example data. Drag to look around and point at a hump for details.";
   else msg.textContent="VR isn't available in this browser. It needs SteamOS 0.5 or newer and Chromium 157 or newer. You can still look around here.";
 }
 if(navigator.xr)navigator.xr.addEventListener("devicechange",detect);
+/* ---------- the window: everything but the room map, as ordinary pages ---------- */
+/* Opened with #3d, the window shows the VR scene instead. The tests and pictures use that. */
+const $=i=>document.getElementById(i),TABS=[["net","Networks"],["pc","PC link"],["rec","Stutters"],["map","Room map"],["more","Settings"]];
+const el=(t,a,...k)=>{const e=document.createElement(t);for(const x in a||{})if(a[x]!=null)x==="class"?e.className=a[x]:e.setAttribute(x,a[x]);e.append(...k);return e};
+const sv=(t,a,...k)=>{const e=document.createElementNS("http://www.w3.org/2000/svg",t);for(const x in a)e.setAttribute(x,a[x]);e.append(...k);return e};
+let wtab="net",wkey="",rkey="",lit=null;
+const actB=(id,t,go)=>el("button",{id:"b-"+id,"data-act":id,class:go?"go":null},t),facts=L=>el("dl",null,...L.map(([k,v])=>el("div",null,el("dt",null,k),el("dd",null,v))));
+const tableOf=(head,rows)=>el("div",{class:"wrap"},el("table",null,...(head?[el("thead",null,el("tr",null,...head.map(t=>el("th",null,t))))]:[]),el("tbody",null,...rows)));
+const cells=(L,a)=>el("tr",a||null,...L.map(c=>c instanceof Node&&c.tagName==="TD"?c:el("td",null,c)));
+const tips=L=>el("ol",{class:"advice"},...L.map(f=>el("li",null,el("b",null,f.t),el("span",null,f.how))));
+const scanB=()=>demo?[]:[actB("scan",S.scanning?"Scanning…":"Scan now"),actB("pause",S.paused?"Resume scans":"Pause scans")];
+const about=a=>{const air=airtime(a);return [["Channel",a.channel+" ("+bandOf(a.freq).name+")"],["Width",(a.widthAssumed?"probably ":"")+a.width+" MHz"],["Signal",(a.dbmEstimated?"about ":"")+a.dbm+" dBm"],["Airtime in use",air?pct(air.v):"Not reported"],["Devices",a.stations!=null?String(a.stations):"Not reported"]]};
+
+/* one band: a shape for each network, on the channels it uses, over a strip that shows how crowded they are */
+function bandChart(b){
+  const W=940,H=232,L=66,B=178,X=f=>L+(W-L-8)*clamp((f-b.lo)/(b.hi-b.lo),0,1),Y=q=>B-150*q,me=mine(),pc=pcLink();
+  const g=sv("svg",{viewBox:`0 0 ${W} ${H}`,role:"img","aria-label":b.name+": each network's channels and signal. The table below has the same details"});
+  for(const [d,t] of [[-50,"Strong"],[-70,"Weak"]]){const y=Y(quality(d));g.append(sv("line",{x1:L,x2:W-8,y1:y,y2:y,stroke:"#26394f"}),sv("text",{x:L-8,y:y+4,fill:"#a9bbcc","font-size":17,"text-anchor":"end"},t))}
+  if(!pc.off&&pc.b===b){const x=X(pc.lo);g.append(sv("rect",{x,y:8,width:X(pc.hi)-x,height:B-8,fill:"#22364e",stroke:"#fff","stroke-width":1.5}),sv("text",{x:x+8,y:26,fill:"#fff","font-size":17,"font-weight":600},"PC link"))}
+  const list=bandNets(b).sort((x,y)=>y.dbm-x.dbm),taken=[],names=[];
+  for(const a of list){
+    const s=a.width/2+Math.min(a.width*.14,6),lo=Math.max(b.lo,a.centre-s),hi=Math.min(b.hi,a.centre+s),own=me&&a.bssid===me.bssid,c=css(own?YOU:netColor.get(a.ssid||a.bssid)||NETS[0]);let d="M"+X(lo)+" "+B;
+    for(let i=0;i<=30;i++){const f=lo+(hi-lo)*i/30;d+="L"+X(f).toFixed(1)+" "+Y(quality(a.dbm)*profile(a,f)).toFixed(1)}
+    g.append(sv("path",{d:d+"L"+X(hi)+" "+B+"Z",fill:c,"fill-opacity":.28,stroke:c,"stroke-width":2,"data-ap":a.bssid}));
+    let n=nameOf(a);if(n.length>18)n=n.slice(0,17)+"…";
+    const w=n.length*4.9+5,x=clamp(X(a.centre),L+w,W-8-w);let y=Y(quality(a.dbm))-7,ok=false;
+    for(let i=0;i<6&&!ok;i++){ok=y>15&&!taken.some(k=>Math.abs(k.x-x)<k.w+w&&Math.abs(k.y-y)<21);if(!ok)y-=21}
+    if(ok){taken.push({x,y,w});names.push(sv("text",{x,y,fill:own?"#5ef0c0":"#eef4f9","font-size":17,"font-weight":own?600:400,"text-anchor":"middle","pointer-events":"none",stroke:"#101b2a","stroke-width":4,"paint-order":"stroke"},n))}
+  }
+  g.append(...names);
+  for(let f=b.lo;f<b.hi;f+=5){const l=load(b,f+2.5,false);g.append(sv("rect",{x:X(f),y:B+4,width:X(Math.min(b.hi,f+5))-X(f)+.4,height:14,fill:l<.02?"#1d3550":css(ramp(l))}))}
+  let end=-99;for(const c of b.ticks){const x=X(chFreq(b,c));if(x-end>38){g.append(sv("text",{x,y:B+40,fill:"#a9bbcc","font-size":17,"text-anchor":"middle"},String(c)));end=x}}
+  return g;
+}
+function netPage(){
+  const f=fixes(),me=mine(),L=[...S.aps].sort((x,y)=>y.dbm-x.dbm);paintNets(L,me);
+  const out=[el("h2",{class:f.length?null:"good"},f.length?"What to fix":"Nothing needs fixing"),
+    f.length?tips(f.slice(0,3)):el("p",{class:"dim"},"Your signal is good and your channels are about as quiet as they get here. If something still feels slow, record a stream under Stutters.")];
+  const bands=[BANDS[1],BANDS[0],BANDS[2]].map(b=>{const v=advise(b);return el("div",{class:"card"},el("div",{class:"top"},el("b",null,b.name),el("span",{class:"say"},el("i",{class:"dot",style:"background:"+(v.n?css(ramp(v.l)):"#2a3c50")}),v.n?verdict(v.l)+" ("+pct(v.l)+")":"Empty"),el("span",null,v.text)),...(v.n?[bandChart(b)]:[]))});
+  const pc=pcLink(),right=el("div",null,el("h3",null,"Your network"),me?el("p",null,el("b",{class:"good"},nameOf(me))):el("p",null,"Not connected to Wi-Fi"));
+  if(me)right.append(tableOf(null,about(me).map(([k,v])=>cells([k,k==="Signal"?el("span",{id:"now"}):v]))));
+  right.append(el("h3",null,"PC link"),el("p",null,...(pc.off?[]:[el("i",{class:"dot",style:"background:"+css(ramp(pc.l))}),verdict(pc.l)+" ("+pct(pc.l)+"). "]),pc.text+"."),
+    el("h3",null,"Networks nearby"),tableOf(["Name","Channel","Signal"],L.map(a=>cells([el("td",null,el("i",{class:"dot",style:"background:"+css(me&&a.bssid===me.bssid?YOU:netColor.get(a.ssid||a.bssid))}),nameOf(a)),a.channel+" ("+bandOf(a.freq).name+")",a.dbm+" dBm"],{"data-ap":a.bssid}))));
+  out.push(el("div",{class:"row"},...scanB(),actB("names",hideNames?"Show names":"Hide names")),
+    el("div",{class:"cols",style:"margin-top:30px"},el("div",null,...bands,el("div",{class:"key"},el("span",null,"Wider shapes use more channels. Taller ones are stronger. Yours is green. Point at one for details."),el("span",null,el("i",{style:"background:#24517d"}),"Quiet"),el("span",null,el("i",{style:"background:#ec4b4f"}),"Crowded"))),right));
+  return out;
+}
+function checkBox(){
+  const c=[el("h3",null,"Check my setup")];
+  if(!chk)c.push(el("p",{class:"dim"},"Before you play, check the signal, the channel and whether the headset is downloading something."));
+  else if(chk.busy)c.push(el("p",null,"Checking your setup. This can take up to 20 seconds."));
+  else if(chk.failed)c.push(el("p",null,"The check didn't finish. Try again in a moment."));
+  else{const {bad,rows,sure,off,old}=setup(),f=bad[0];
+    c.push(el("p",{class:f?"bad":sure?"good":null,style:"font-size:24px;font-weight:600",role:"status"},f?f.t:sure?"Ready":"Nothing to fix so far"),el("p",{class:"dim"},f?f.how:sure?READY:off?CHECKOFF:CHECKMORE),
+      tableOf(null,rows.map(([k,v,ok])=>cells([el("td",null,el("i",{class:"dot",style:"background:"+(ok==null?"#4a6480":ok?"#5ef0c0":"#f2b233")}),k),v]))));
+    if(old)c.push(el("p",{class:"dim"},"The channel reading is "+old+" minutes old, because scans wait during a stream."))}
+  c.push(el("div",{class:"row"},actB("check",chk&&chk.busy?"Checking…":chk?"Check again":"Check my setup",!chk)));return el("div",null,...c);
+}
+function pcPage(){
+  const o=pcOptions(),L=el("div");
+  if(!o)L.append(el("p",{class:"dim"},!S.pc||!S.pc.freq?"The PC link is off. Start streaming from your PC, then press Scan now to compare channels.":PCNOT6));
+  else{
+    L.append(el("h3",null,"Channels it could use"),tableOf(["Channel","How crowded",""],o.list.map(x=>cells([el("b",null,String(x.ch)),el("td",null,el("span",{class:"meter"},el("i",{style:"width:"+Math.max(4,100*x.l)+"%;background:"+css(ramp(x.l))})),verdict(x.l)),x.now?"In use now":o.move&&x===o.best?el("b",{class:"good"},"Best"):""]))));
+    L.append(...(o.move?[el("h3",null,"How to change it"),el("ol",null,...pcSteps(o.best.ch).map(t=>el("li",null,t)))]:[el("p",{class:"dim",style:"margin-top:16px"},PCFINE)]));
+  }
+  L.append(el("div",{class:"row"},...scanB()));
+  return [el("h2",null,!o?"PC adapter channel":o.move?"Channel "+o.best.ch+" looks quieter than "+S.pc.channel:"Channel "+S.pc.channel+" is already a good choice"),el("p",{class:"dim"},"The headset talks to its PC adapter on a channel of its own. This checks who else is using it."),el("div",{class:"cols",style:"margin-top:26px"},L,checkBox())];
+}
+const recTime=(q,k)=>k*Math.max(q.secs,1);      // from a share of the recording to seconds
+function recChart(q){
+  const W=940,L=84,H=216,B=160,n=q.buckets.length,top=Math.max(20,...q.buckets.map(b=>b[1]))*1.1,w=(W-L-8)/n,X=t=>L+(W-L-8)*clamp(t/Math.max(q.secs,1),0,1),step=[15,30,60,120,300,600,1200,1800,3600].find(v=>q.secs/v<=9)||7200;
+  const g=sv("svg",{id:"rec",viewBox:`0 0 ${W} ${H}`,role:"img","aria-label":"Stream speed through the recording, with stutters and Wi-Fi scans marked"});
+  for(const k of [0,.5,1]){const y=B-(B-12)*k;g.append(sv("line",{x1:L,x2:W-8,y1:y,y2:y,stroke:"#26394f"}),sv("text",{x:L-8,y:y+4,fill:"#a9bbcc","font-size":17,"text-anchor":"end"},Math.round(top*k)+(k===1?" Mbit":"")))}
+  q.buckets.forEach((b,i)=>{const x=L+i*w,h=(B-12)*b[b[3]?0:1]/top;g.append(sv("rect",{x,y:B-h,width:Math.max(1.5,w-.8),height:h,fill:b[3]?"#ec4b4f":"#4d8fc4"}));if(b[2])g.append(sv("rect",{x,y:B+6,width:Math.max(2.5,w),height:9,fill:"#f2b233"}))});
+  const m=q.moments[moment];if(m){const x=X(m.t+m.secs/2);g.append(sv("path",{d:`M${x-8} 0h16l-8 11z`,fill:"#fff"}),sv("line",{x1:x,x2:x,y1:8,y2:B,stroke:"#fff","stroke-width":1.5}))}
+  for(let t=0;t<=q.secs;t+=step)g.append(sv("text",{x:X(t),y:H-12,fill:"#a9bbcc","font-size":17,"text-anchor":t?"middle":"start"},clock(t)));
+  g.append(sv("line",{id:"cur",y1:0,y2:B+16,stroke:"#eef4f9",visibility:"hidden"}),sv("rect",{width:W,height:H-28,fill:"transparent",style:"cursor:crosshair"}));return g;
+}
+function recPage(){
+  const q=rec,has=q&&q.when&&(q.on||q.buckets.length),M=has?q.moments||[]:[],total=has?q.total||M.length:0,row=el("div",{class:"row"},q&&q.on?actB("recstop","Stop recording"):actB("recstart",has?"Record again":"Start recording",!has));
+  if(!has)return [el("h2",null,"Find out why streaming stutters"),el("p",{class:"dim"},"Press Start recording, then play from your PC as usual and leave this app open in the background. When you come back, you'll see each stutter and what caused it."),el("p",{class:"dim"},"The app can also record every stream by itself. Turn that on under Settings."),row];
+  if(!q.on&&q.typical)row.append(actB("report","Save files"));
+  const head=!q.typical?(q.on?"Recording":"Nothing to judge"):total?total+(total===1?" stutter":" stutters"):q.on?"No stutters so far":"No stutters seen",N=[];
+  if(!q.typical)N.push(q.on?"No PC stream seen yet. Start one and leave this app open.":"No PC stream was running.");
+  else if(!M.length&&!q.on)N.push("If you felt some, look at the PC or the game.");
+  if(q.double)N.push("Video may be sent twice. Try streaming with home Wi-Fi off.");
+  else if(q.typical&&!q.log&&q.secs>20)N.push("The headset's streaming log wasn't available, so causes are less certain.");
+  if(q.typical&&!M.length&&q.repaired)N.push("Lost data was repaired in time "+q.repaired+" times.");
+  if(q.sent&&!q.on)N.push("Copied to the app on your PC.");
+  moment=clamp(moment,0,Math.max(0,M.length-1));
+  const by={};M.forEach(m=>by[m.cause]=(by[m.cause]||0)+1);const why=Object.entries(by).sort((a,b)=>b[1]-a[1]);
+  const left=el("div",null,el("h3",null,"Through the recording"),el("div",{class:"card",id:"plot"},el("div",{id:"tip",hidden:""}),recChart(q),el("div",{class:"key"},...[["#4d8fc4","Stream speed"],["#ec4b4f","Stutter"],["#f2b233","Headset scanning"]].map(([c,t])=>el("span",null,el("i",{style:"background:"+c}),t)))));
+  const right=el("div");
+  if(M.length){
+    const m=M[moment];
+    left.append(el("h3",null,"Stutters"),tableOf(["When","Lasted","Most likely cause"],M.map((m,i)=>cells([el("button",{id:"m"+i,"data-moment":i,"aria-pressed":String(i===moment)},clock(m.t)),m.secs+" s",CAUSES[m.cause][0]+(m.sure||m.cause==="unknown"?"":" (possibly)")]))));
+    if(total>M.length)left.append(el("p",{class:"dim"},"Only the first "+M.length+" are listed."));
+    right.append(el("h3",null,"The stutter at "+clock(m.t)),el("p",null,el("b",null,(m.cause==="unknown"?"":m.sure?"Very likely: ":"Possibly: ")+CAUSES[m.cause][0])),el("p",{class:"dim"},CAUSES[m.cause][1]),tableOf(null,momentRows(q,m).map(([k,v,hot])=>cells([k,el("td",{class:hot?"bad":null},v)]))));
+  }
+  const P=q.past||[];
+  if(!q.on&&q.typical&&P.length){const c=recCompare(q,P[older=clamp(older,0,P.length-1)]);
+    right.append(el("h3",null,"Compared with "+dateOf(c.p.when*1000)),el("p",{class:c.good?"good":c.bad?"bad":null},el("b",null,c.word)),tableOf(["","Then","Latest"],c.rows.map(([k,x,y,d])=>cells([k,String(x),el("td",{class:!c.short&&d<0?"good":!c.short&&d>0?"bad":null},String(y))]))),
+      el("p",{class:"dim",style:"margin-top:10px"},c.note),...(P.length>1?[el("div",{class:"row"},actB("olderrec","Pick another"))]:[]))}
+  return [el("h2",{class:q.typical&&!total?"good":null,role:"status"},head),...(why.length?[el("p",null,why.slice(0,3).map(([k,n])=>n+" × "+CAUSES[k][0].toLowerCase().replace(/wi-fi/g,"Wi-Fi").replace("pc ","PC ")).join(", "))]:[]),...N.map(t=>el("p",{class:"dim"},t)),
+    facts([[q.on?"Recording for":"Length",clock(q.secs)],...(q.typical?[["Usual speed",q.typical+" Mbit/s"+(q.source==="home"?" over home Wi-Fi":"")]]:[]),...(q.channel?[["PC channel",String(q.channel)]]:[]),["Started",dateOf(q.when*1000)]]),row,el("div",{class:"cols",style:"margin-top:30px"},left,right)];
+}
+/* a saved map from above, turned the way the room was measured. The triangle is where you stood and faced */
+function mapPlan(m){
+  const at=place({p:[m.pose.p[0],0,m.pose.p[2]],yaw:m.pose.yaw}),T=m.t.map(([x,z,d,ms,ok])=>{const w=xf(at,[x,0,z],1);return {x:w[0]/CELL,z:w[2]/CELL,d,lags:ms==null?[]:[ms],sent:ok==null?0:100,got:(ok||0)*100}}),K=56;
+  const x0=Math.min(...T.map(t=>t.x)),z0=Math.min(...T.map(t=>t.z)),W=(Math.max(...T.map(t=>t.x))-x0+1)*K,H=(Math.max(...T.map(t=>t.z))-z0+1)*K,best=bestOf(T);
+  const g=sv("svg",{viewBox:`-4 -4 ${W+8} ${H+8}`,style:`max-width:${W*1.1}px;max-height:70vh`,role:"img","aria-label":"Your room from above, coloured by "+(metric==="lag"?"latency":"signal")});
+  for(const t of T){const k=tileLook(t)||{c:hex("#33475c"),s:"?"},x=(t.x-x0)*K,y=(t.z-z0)*K;g.append(sv("rect",{x:x+1.5,y:y+1.5,width:K-3,height:K-3,rx:5,fill:css(k.c),...(t===best?{stroke:"#5ef0c0","stroke-width":5}:{})}),sv("text",{x:x+K/2,y:y+K/2+6,fill:"#fff","font-size":19,"font-weight":600,"text-anchor":"middle",stroke:"#0b111a","stroke-width":3,"paint-order":"stroke"},k.s))}
+  const px=(m.pose.p[0]/CELL-x0+.5)*K,py=(m.pose.p[2]/CELL-z0+.5)*K;g.append(sv("path",{d:"M0 -15L11 11L0 5L-11 11Z",fill:"#fff",stroke:"#0b111a","stroke-width":2,transform:`translate(${px} ${py}) rotate(${-m.pose.yaw/RAD})`}));
+  return {g,best};
+}
+function mapPage(){
+  const out=[el("h2",null,"Room map"),el("p",{class:"dim"},"Put the headset on and walk around. The floor colours in with your Wi-Fi signal and latency at each spot, and the best place to play is marked. This part needs VR, because it follows where you walk."),
+    el("p",{class:"dim"},"Press Save map before you leave VR to keep it and see it here."),el("div",{class:"row"},bA,bV),msg];
+  if(maps.length){
+    const m=maps[picked=clamp(picked,0,maps.length-1)],{g,best}=mapPlan(m),L=metric==="lag",ms=best&&latencyOf(best);
+    out.push(el("div",{class:"cols",style:"margin-top:34px"},el("div",null,el("h3",null,"Map from "+dateOf(m.when)),el("div",{class:"card"},g,el("div",{class:"key"},el("span",null,L?"Latency in milliseconds":"Signal in dBm, closer to zero is stronger"),el("span",null,el("i",{style:"background:"+css(ramp(0))}),L?"Fast":"Strong"),el("span",null,el("i",{style:"background:"+css(ramp(1))}),L?"Slow":"Weak"))),el("p",{class:"dim"},"The arrow shows where you stood and faced when you saved it.")),
+      el("div",null,el("h3",null,"Saved maps"),...(best?[el("p",null,"Best spot: ",el("b",{class:"good"},Math.round(best.d)+" dBm"+(ms!=null?", "+(ms<10?ms.toFixed(1):Math.round(ms))+" ms":"")))]:[]),tableOf(["Saved","Spots"],maps.map((m,i)=>cells([el("button",{id:"b-pick:"+i,"data-act":"pick:"+i,"aria-pressed":String(i===picked)},dateOf(m.when)),String(m.t.length)]))),
+        el("div",{class:"row"},actB("metric",L?"Show signal":"Show latency"),actB("delete","Delete this map")),el("p",{class:"dim",style:"margin-top:16px"},"To see what changed after moving your router, map the room again and press Compare there."))));
+  }
+  return out;
+}
+function morePage(){return [el("h2",null,"Settings"),el("div",{style:"margin-top:20px"},...settings().filter(r=>r[2]!=="tour").map(([t,sub,id,b])=>el("div",{class:"card set"},el("div",null,el("b",null,t),el("span",null,sub)),actB(id,b,id==="install")))),...(S.version?[el("p",{class:"dim"},"Version "+S.version)]:[])]}
+function drawWindow(){
+  const u=S.update||{},noData=S.error&&!S.aps.length,wait=!loaded||(!S.aps.length&&S.scanning),d=link&&link.dbm,needs=wtab==="net"||wtab==="pc";
+  const st=notice||statusText();$("status").textContent=st;$("status").className=!notice&&(demo||S.error||u.new)?"bad":"dim";
+  const k=JSON.stringify([wtab,loaded,demo,S.aps,S.pc,S.survey,S.error,S.paused,S.scanning,S.autorec,u,hideNames,wtab==="net"&&fixes(),wtab==="pc"&&chk,wtab==="rec"&&[rec,moment,older],wtab==="map"&&[maps.map(m=>m.when),picked,metric,bV.hidden,bA.hidden]]);
+  if(k!==wkey){wkey=k;
+    for(const b of $("tabs").children)b.dataset.tab===wtab?b.setAttribute("aria-current","page"):b.removeAttribute("aria-current");
+    const was=document.activeElement,back=$("body").contains(was)&&was.id;
+    $("body").replaceChildren(...(needs&&noData?[el("h2",null,"Can't scan for Wi-Fi"),el("p",{class:"dim"},S.error),...(demo?[]:[el("div",{class:"row"},actB("scan","Try again",true),actB("demo","Show an example"))])]
+      :needs&&wait?[el("h2",null,"Scanning for networks"),el("p",{class:"dim"},"This takes up to 15 seconds.")]:{net:netPage,pc:pcPage,rec:recPage,map:mapPage,more:morePage}[wtab]()));
+    if(back&&$(back))$(back).focus({preventScroll:true});
+  }
+  if($("now"))$("now").textContent=(d!=null?d:(mine()||{}).dbm)+" dBm";
+}
+function show(t){wtab=t;notice="";$("app").scrollTop=0;dirty=true;if(t==="rec")pollRec.now()}
+/* The scene for VR isn't drawn here, so the window costs next to nothing while you stream. */
+function windowLoop(){if(!xr&&dirty){dirty=false;drawWindow()}setTimeout(windowLoop,100)}
+if(!flat3d){
+  $("app").hidden=false;$("bar").remove();msg.remove();cv.style.display="none"; // the Room map page takes the buttons and the message
+  $("tabs").append(...TABS.map(([k,t])=>el("button",{"data-tab":k},t)));
+  $("app").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;const D=b.dataset;
+    if(D.tab)show(D.tab);else if(D.act==="check"){runCheck();dirty=true}else if(D.act)act(D.act);else if(D.moment!=null){moment=+D.moment;dirty=true}});
+  $("app").addEventListener("pointermove",e=>{
+    const a=e.target.closest("[data-ap]"),id=a&&a.dataset.ap,old=$("nettip");
+    if(id!==lit||!id){lit=id;for(const x of $("app").querySelectorAll("[data-ap]")){const on=x.dataset.ap===id;if(x.tagName==="TR")x.className=on?"hot":"";else{x.setAttribute("fill-opacity",on?.6:.28);x.setAttribute("stroke-width",on?3.5:2)}}if(old)old.remove()}
+    const p=a&&a.closest(".card"),n=p&&S.aps.find(x=>x.bssid===id);
+    if(n){let t=$("nettip");if(!t){t=el("div",{id:"nettip",class:"tip"},el("b",null,nameOf(n)),...about(n).map(([k,v])=>el("div",null,k+": "+v)));p.append(t)}tipAt(t,p,e)}
+    const g=e.target.closest("#rec"),c=$("cur"),t=$("tip");
+    if(!c)return;if(!g){c.setAttribute("visibility","hidden");t.hidden=true;return}
+    const r=g.getBoundingClientRect(),v=clamp(((e.clientX-r.left)/r.width*940-84)/848,0,1),q=rec,b=q.buckets[Math.min(q.buckets.length-1,Math.floor(v*q.buckets.length))],s=recTime(q,v),m=q.moments.find(m=>s>=m.t-q.secs/220&&s<=m.t+m.secs+q.secs/220);
+    c.setAttribute("x1",84+848*v);c.setAttribute("x2",84+848*v);c.setAttribute("visibility","visible");
+    t.replaceChildren(el("b",null,clock(s)),...["About "+Math.round(b[1])+" Mbit/s"+(b[0]<b[1]*.7?", down to "+Math.round(b[0]):""),...(m?["Stutter: "+CAUSES[m.cause][0]]:[]),...(b[2]?["The headset was scanning for Wi-Fi"]:[])].map(x=>el("div",null,x)));t.hidden=false;tipAt(t,$("plot"),e)});
+  $("app").addEventListener("pointerleave",()=>{if($("nettip"))$("nettip").remove();if($("cur")){$("cur").setAttribute("visibility","hidden");$("tip").hidden=true}});
+  // a click on the chart picks the stutter there
+  $("app").addEventListener("click",e=>{const g=e.target.closest("#rec");if(!g||!rec.moments.length)return;const r=g.getBoundingClientRect(),s=recTime(rec,((e.clientX-r.left)/r.width*940-84)/848);let b=0;rec.moments.forEach((m,i)=>{if(Math.abs(m.t+m.secs/2-s)<Math.abs(rec.moments[b].t+rec.moments[b].secs/2-s))b=i});moment=b;dirty=true});
+  windowLoop();
+}
+function tipAt(t,box,e){const r=box.getBoundingClientRect(),x=e.clientX-r.left,right=x>r.width/2;t.style.left=right?"auto":x+16+"px";t.style.right=right?r.width-x+16+"px":"auto";t.style.top=Math.max(4,e.clientY-r.top-20)+"px"}
+if(!flat3d){bA.textContent="Map my room";bA.className="go";bV.textContent="Map without seeing the room";bV.className=""}
 buildFloor();detect();pollState();pollLink();pollLag();pollRec();requestAnimationFrame(flatFrame);
 </script>
 </body>
@@ -2644,7 +2876,7 @@ case "$IN_STEAM" in
 esac
 NEW=$(python3 "$DIR/server.py" --version)
 if [ -n "$OLD" ] && [ "$OLD" != "$NEW" ]; then say "Updated from version $OLD to $NEW. If the app was open, close it first."; else say "Version $NEW."; fi
-say "Installed. Open \"Wi-Fi Congestion VR\" from the desktop's application menu, then press Enter VR."
+say "Installed. Open \"Wi-Fi Congestion VR\" from the desktop's application menu."
 if [ -n "$ADDED" ]; then
   echo "It should also appear in your Steam library, under Non-Steam."
 else

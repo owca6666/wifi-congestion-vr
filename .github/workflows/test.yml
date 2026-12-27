@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [recorder, autorec, check, steam_list, share, page, quit, pc_both, pc_updates, pc_compare]
+        test: [recorder, autorec, check, steam_list, share, page, window, quit, pc_both, pc_updates, pc_compare]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -41,7 +41,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install Chromium
-        if: contains(fromJSON('["page", "quit", "pc_both", "pc_updates", "pc_compare"]'), matrix.test)
+        if: contains(fromJSON('["page", "window", "quit", "pc_both", "pc_updates", "pc_compare"]'), matrix.test)
         run: |
           pip install playwright
           playwright install --with-deps chromium
@@ -50,7 +50,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          case "${{ matrix.test }}" in share|page) export PATH="$PWD/test/bin:$PATH" ;; esac
+          case "${{ matrix.test }}" in share|page|window) export PATH="$PWD/test/bin:$PATH" ;; esac
           cmd=(python3 -u "test/test_${{ matrix.test }}.py")
           if [ "${{ matrix.test }}" = quit ]; then cmd=(xvfb-run -a "${cmd[@]}"); fi
           "${cmd[@]}" 2>&1 | tee "$RUNNER_TEMP/out.txt" || stopped=1

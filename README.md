@@ -1,12 +1,12 @@
 # Wi-Fi Congestion VR
 
-See the Wi-Fi around you in VR, map it across your room, and find out why your PC streaming stutters. A free, open-source app for the Steam Frame that runs on the headset itself, with no PC or Developer Mode needed.
+See the Wi-Fi around you, map it across your room in VR, and find out why your PC streaming stutters. A free, open-source app for the Steam Frame that runs on the headset itself, with no PC or Developer Mode needed.
 
-![Wi-Fi networks shown as solid shapes on a panel around you, with a colour strip showing how crowded each channel is](docs/networks.png)
+![The app's window: what to fix, then a chart of the networks on each Wi-Fi band, with a colour strip showing how crowded each channel is](docs/window.png)
 
 *All screenshots use made-up networks and streams.*
 
-**[Install](#install)** · **[What it does](#what-it-does)** · **[Windows app](#windows-app)** · **[The menu](#the-menu)** · **[Limits](#limits)** · **[Privacy](#privacy)** · **[Troubleshooting](#troubleshooting)**
+**[Install](#install)** · **[What it does](#what-it-does)** · **[Windows app](#windows-app)** · **[The VR menu](#the-vr-menu)** · **[Limits](#limits)** · **[Privacy](#privacy)** · **[Troubleshooting](#troubleshooting)**
 
 ## At a glance
 
@@ -27,11 +27,11 @@ You need a Steam Frame with SteamOS 0.5 or newer. In desktop mode, open Konsole 
 bash <(curl -fsSL https://raw.githubusercontent.com/owca6666/wifi-congestion-vr/main/install-wifi-congestion-vr.sh)
 ```
 
-Then open **Wi-Fi Congestion VR** from the application menu and press **Enter VR**, or **Enter VR and see my room** to keep your real room in view. A short guide explains the basics the first time.
+Then open **Wi-Fi Congestion VR** from the application menu. It opens in a normal window. Only the room map uses VR.
 
 The installer adds or updates Chromium (157 or newer) from Flathub if needed, installs the app into your home folder, and tries to add it to your Steam library. It doesn't use sudo.
 
-**To update,** turn on the update check under **More** and press **Update now** when a new version is out, or close the app and run the same command again. The version you're running is shown at the bottom right of the menu.
+**To update,** turn on the update check under **Settings** and press **Update now** when a new version is out, or close the app and run the same command again. The version you're running is shown under **Settings**.
 
 **To remove it:**
 
@@ -45,25 +45,23 @@ This also takes it out of your Steam library. Steam shows the change after you r
 
 ### See the networks around you
 
-Each network is a shape on a ring around you. Wider shapes use more channels, and taller ones are stronger. Your own router is green on every band. The strip underneath runs from blue (quiet) to red (crowded), and each band is rated Clear, Light, Busy or Crowded.
+**Networks** has a chart for each Wi-Fi band. Each network is a shape. Wider shapes use more channels, and taller ones are stronger. Your own router is green on every band. The strip underneath runs from blue (quiet) to red (crowded), and each band is rated Clear, Light, Busy or Crowded.
 
 Point at any network for its channel, width and signal, plus how busy it is and how many devices it has, if its router reports them.
 
 ### Get plain advice
 
-**What should I fix?** lists up to three things to change, most important first, such as moving your router to a quieter channel or switching the headset to 5 GHz.
-
-<img src="docs/what-to-fix.png" width="620" alt="A list of three suggestions, each with the problem and what to change">
+**What to fix**, at the top of the window, lists up to three things to change, most important first, such as moving your router to a quieter channel or switching the headset to 5 GHz.
 
 ### Map your room
 
-Walk around, and the floor colours in with your own Wi-Fi signal and latency at each spot. The app marks the best place to play. Stand still for about two seconds per spot for a good latency reading.
+Open **Room map** and press **Map my room**. You'll see your real room, with a menu in front of you. Walk around, and the floor colours in with your own Wi-Fi signal and latency at each spot. The app marks the best place to play. Stand still for about two seconds per spot for a good latency reading.
 
 ![Floor tiles coloured by signal strength, with the best spot marked](docs/room-map.png)
 
 ### Compare before and after
 
-Save a map, move your router or change its channel, then map the room again. **Compare** shows which spots got better or worse, and by how much. It keeps your five newest maps.
+Press **Save map** before you leave VR. Saved maps also show in the window. To see what a change did, save a map, move your router or change its channel, then map the room again. **Compare** shows which spots got better or worse, and by how much. It keeps your five newest maps.
 
 To compare with a map from an earlier session, stand where you stood when you saved it, facing the same way.
 
@@ -73,15 +71,15 @@ To compare with a map from an earlier session, stand where you stood when you sa
 
 **PC link** shows whether other networks share the channels your headset uses to talk to its PC adapter, and compares the 6 GHz channels it could use instead. You make the change in the Frame's own settings (Settings > Remote Play > Wireless Streaming Adapter), and the app shows the steps.
 
-Before you play, press **Check my setup** there. It checks the signal, the channel and whether the headset is downloading something, then says **Ready** or names the one thing to fix.
+Before you play, press **Check my setup** on the same page. It checks the signal, the channel and whether the headset is downloading something, then says **Ready** or names the one thing to fix.
 
 ### Find out why streaming stutters
 
-Press **Start recording**, stream from your PC and leave the app open in the background. When you come back, it lists each stutter with its most likely cause, the readings behind it and what to try.
+Open **Stutters** and press **Start recording**, then stream from your PC and leave the app open in the background. When you come back, it lists each stutter with its most likely cause, the readings behind it and what to try. Point at the chart for details, or click a stutter to pick it.
 
-**Don't want to press it each time?** Turn on **Record every PC stream** under **More**. The app then starts and stops a recording with each stream over the PC adapter, as long as it's open. It's off until you turn it on.
+**Don't want to press it each time?** Turn on **Record every PC stream** under **Settings**. The app then starts and stops a recording with each stream over the PC adapter, as long as it's open. It's off until you turn it on.
 
-<img src="docs/stutter-cause.png" width="620" alt="One stutter on a timeline, with its likely cause and the readings behind it">
+<img src="docs/stutter-cause.png" width="760" alt="Four stutters on a timeline and in a list. The first has its likely cause and the readings behind it">
 
 | Cause it can find | What it points to |
 | --- | --- |
@@ -94,7 +92,7 @@ Press **Start recording**, stream from your PC and leave the app open in the bac
 | A Wi-Fi hiccup | Brief interference |
 | The PC sent less video | A loading screen, the game, or the PC holding back after a Wi-Fi hiccup. The Windows app can tell these apart |
 
-Change one thing, record again and press **Compare** to see if it helped. **Save files** puts two files in Downloads: a report to read or post, and a recording for the [Windows app](#see-both-sides-together). Neither has network names, addresses or serial numbers. The recorder also warns you if video seems to be sent over the adapter and home Wi-Fi at the same time.
+Change one thing, record again and look at **Compared with** to see if it helped. **Save files** puts two files in Downloads: a report to read or post, and a recording for the [Windows app](#see-both-sides-together). Neither has network names, addresses or serial numbers. The recorder also warns you if video seems to be sent over the adapter and home Wi-Fi at the same time.
 
 The app's own Wi-Fi scans wait while a PC stream or a recording is running, so it stays out of the way.
 
@@ -142,7 +140,7 @@ Record a stream in the headset app too, and you can put both on one timeline. Th
 ![Late frames on the PC above the headset's signal, channel use and scans, with three pauses lining up with scans](docs/pc-both.png)
 
 1. Keep both apps open, and use the wireless adapter that came with the Steam Frame.
-2. In the headset app, press **Start recording** under **PC link > Stutter recorder**, or turn on **Record every PC stream** under **More**. Then stream as usual.
+2. In the headset app, press **Start recording** under **Stutters**, or turn on **Record every PC stream** under **Settings**. Then stream as usual.
 3. Stop streaming. A few seconds later, the headset's side appears in the Windows app by itself.
 
 The app finds the right stream by its time, and lines up the two clocks if they differ. Nothing is copied while you stream. If the Windows app wasn't open, it picks up your last five recordings the next time both apps are.
@@ -167,12 +165,15 @@ The app finds the right stream by its time, and lines up the two clocks if they 
 - Its results come from SteamVR's own streaming log. It also notes how busy your processor, memory and graphics card are (NVIDIA cards only), and when the adapter loses the headset. While you stream, it also asks SteamVR how long each frame took. SteamVR's main log tells it which game was running. Only the game's name is kept, and it's in the report too. Your notes aren't.
 - It needs no admin rights and sends nothing to the internet. It only talks to the headset, to fetch your recordings. The update check, at the top of the app, is off unless you turn it on, and only reads a version number from GitHub. The only setting it can change is **Start with SteamVR**, which is off until you turn it on. To remove the app, turn that off, quit it, then delete the `.exe` and the folder `%LOCALAPPDATA%\WifiCongestionPC`.
 
-## The menu
+## The VR menu
+
+The room map opens in VR, with this menu:
 
 - **Move it:** hold the trigger on the **Hold to move** bar, or hold the grip button while pointing at the menu. The thumbstick brings it nearer or further. It remembers its place, and **Recentre** puts it back.
 - **Small menu:** a wrist-sized version attached to your left controller. Move it with your right hand, the same way as the big one.
 - **Room:** in the room view, dims, clears or hides your real room behind the networks. In the room map it can be clear or dimmed, and starts clear so you can see where you walk. If you started without the room view, **See my room** turns it on.
 - **Scan now** and **Pause scans:** the app scans every 30 seconds unless you pause it.
+- **Networks:** in VR, each network is a shape on a ring around you.
 - **More:** hide network names before you share a screenshot, record every PC stream by itself, turn the update check on or off, or replay the guide.
 - **Exit VR** goes back to the app's window. **Quit app** closes everything, and saves a recording if one is running.
 
@@ -195,7 +196,7 @@ The update check is off unless you turn it on. It downloads one version number f
 
 ## Troubleshooting
 
-- **No Enter VR button:** check for SteamOS 0.5 or newer and Chromium 157 or newer.
+- **No Map my room button:** check for SteamOS 0.5 or newer and Chromium 157 or newer.
 - **No networks:** run `python3 ~/.local/share/wifi-congestion-vr/server.py --check` to see the error. It also shows whether the PC link, latency test and streaming log work.
 - **Stutter causes look vague:** `--check` should say `Streaming log: found`. Without that log, the recorder has less to go on.
 - **Anything else:** the log is `~/.local/share/wifi-congestion-vr/log.txt`. It doesn't list networks, but `--check` does, so remove names you'd rather not share. Then [open an issue](https://github.com/owca6666/wifi-congestion-vr/issues).

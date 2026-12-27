@@ -1,4 +1,5 @@
-"""Drives the page with a simulated headset. Needs playwright.
+"""Drives the VR side of the page with a simulated headset. Needs playwright.
+#3d shows that scene in a flat window; test_window.py covers the normal one.
 
 Run from the repo root: PATH=$PWD/test/bin:$PATH python3 test/test_page.py
 """
@@ -36,7 +37,7 @@ try:
     return c
   def ck(name,ok,info=""):print("ok  " if ok else "FAIL",name,info)
   seen="localStorage.setItem('toured','true')"
-  a=pg(1400,850);a.goto("file://"+os.path.abspath("src/index.html"));a.wait_for_timeout(1500);a.screenshot(path="test/demo.png")
+  a=pg(1400,850);a.goto("file://"+os.path.abspath("src/index.html")+"#3d");a.wait_for_timeout(1500);a.screenshot(path="test/demo.png")
   def overlap(q):return q.evaluate("buttons.some((a,i)=>buttons.some((b,j)=>j>i&&a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h))")
   def desk(q,n):
     q.wait_for_timeout(400)
@@ -69,8 +70,8 @@ try:
   for js in ("S.pc.freq=null","S.pc.freq=5180","S.pc=null","S.aps=[];link=null"):
     for t in ("net","pc","map","more"):a.evaluate(js+";act('tab:%s')"%t);a.wait_for_timeout(80)
     a.evaluate("act('tab:net');act('page:fix')");a.wait_for_timeout(80)
-  l=pg(1400,850);l.goto("http://localhost:47813/");l.wait_for_timeout(5000);print("title",l.title());print("live",l.evaluate("[S.aps.length,link&&link.bssid,S.error,mine().ssid,JSON.stringify(S.update),JSON.stringify(fixes())]"));l.screenshot(path="test/live.png")
-  v=pg(1800,900,True);v.goto("http://localhost:47813/");v.wait_for_timeout(3000);v.click("#vr");v.wait_for_timeout(1000)
+  l=pg(1400,850);l.goto("http://localhost:47813/#3d");l.wait_for_timeout(5000);print("title",l.title());print("live",l.evaluate("[S.aps.length,link&&link.bssid,S.error,mine().ssid,JSON.stringify(S.update),JSON.stringify(fixes())]"));l.screenshot(path="test/live.png")
+  v=pg(1800,900,True);v.goto("http://localhost:47813/#3d");v.wait_for_timeout(3000);v.click("#vr");v.wait_for_timeout(1000)
   aim="""id=>{const b=buttons.find(b=>b.id===id);if(!b)throw Error("no button "+id+" in "+buttons.map(b=>b.id));const z=deskSize(),k=deskPlane(),q=add(add(k.c,k.r,((b.x+b.w/2)/z.pw-.5)*z.w),k.u,(.5-(b.y+b.h/2)/z.ph)*z.h),w=xf(place(deskFrame()),q,1),d=norm(sub(w,[H.x+.1,H.y-.2,H.z]));C.yaw=Math.atan2(-d[0],-d[2]);C.pitch=Math.asin(d[1]);SS.click()}"""
   def press(q,i,ms=350):
     q.evaluate(aim,i);q.wait_for_timeout(ms)
@@ -120,7 +121,7 @@ try:
   hits=[];v.route("**/api/quit",lambda q:(hits.append(q.request.method),q.fulfill(json={})));v.evaluate("window.close=()=>{window.shut=true}")
   v.click("#vr");v.wait_for_timeout(1200);v.evaluate("act('tab:net')");v.wait_for_timeout(300);open("/tmp/vrdesk.png","wb").write(base64.b64decode(v.evaluate("dx.canvas.toDataURL()").split(",")[1]))
   press(v,"quit",600);ck("quit from VR",hits==["POST"] and v.evaluate("xr===null&&window.shut===true"),hits)
-  r=pg(1800,900,True);r.add_init_script(seen);r.goto("file://"+os.path.abspath("src/index.html"));r.wait_for_timeout(1500)
+  r=pg(1800,900,True);r.add_init_script(seen);r.goto("file://"+os.path.abspath("src/index.html")+"#3d");r.wait_for_timeout(1500)
   r.evaluate("(()=>{const o=gl.clearColor.bind(gl);window.dimSeen=[];gl.clearColor=(x,y,z,a)=>{if(see){dimSeen.push(a);const k=.75*(1-a);o(x+k,y+k,z+k,1)}else o(x,y,z,a)}})()")
   r.click("#ar");r.wait_for_timeout(1200);r.evaluate("H.yaw=.15;H.pitch=-.12");r.wait_for_timeout(400);r.screenshot(path="test/ar.png")
   got=[r.evaluate("dimSeen.at(-1)")]
