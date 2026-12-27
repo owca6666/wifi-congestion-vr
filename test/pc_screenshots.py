@@ -45,7 +45,7 @@ def paced(s, slow):
     for i in range(0, len(T), step * 10):
         L = [x for x in T[i:i + step * 10] if x]
         pts.append([round(sum(x[0] for x in L) / len(L), 1), round(max(x[1] for x in L), 1)] if L else [-1, -1])
-    s["pace"] = dict(need=round(need, 1), step=step, pts=pts, kept=len(judged) - late, late=late, own=own)
+    s["pace"] = dict(need=round(need, 1), step=step, pts=pts, kept=len(judged) - late, late=late, own=own, fps=dict(avg=89.6, low=66.3, frames=70000))
 GAME = "Moon Orchard"    # invented, like everything here
 before = session("2026-12-19T19:30:00Z", 900, 300, {1: ("game", 40), 10: ("wifi", 118), 11: ("wifi", 64), 24: ("wifi", 96), 37: ("gpu", 88), 38: ("gpu", 132), 39: ("gpu", 74), 50: ("wifi", 110)},
                  [(97, 24), (142, 134), (158, 72), (262, 31), (352, 118), (430, 22), (612, 28), (741, 96)], [(343, 357)], feel="bad")

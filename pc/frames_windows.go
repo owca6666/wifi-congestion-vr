@@ -31,8 +31,9 @@ const (
 	quitEvent  = 700
 )
 
-// steamVRFrames writes a line for each frame until SteamVR closes or stop does: the time, then the
-// milliseconds the processor and the graphics card worked on it. The function tables are Valve's.
+// steamVRFrames writes a line for each frame until SteamVR closes or stop does: the time, the
+// milliseconds the processor and the graphics card worked on it, the time on SteamVR's own clock, and
+// how many frames it marked as dropped. The function tables are Valve's.
 func steamVRFrames(stop <-chan struct{}, out io.Writer) int {
 	runtime.LockOSThread()
 	if !vrRunning() {
@@ -108,7 +109,7 @@ func steamVRFrames(stop <-chan struct{}, out io.Writer) int {
 			for _, t := range buf[:n] {
 				if t.index > last && t.index+settle <= newest.index {
 					last = t.index
-					fmt.Fprintf(w, "%.3f %.2f %.2f\n", t.at+offset, t.work, t.preGPU+t.postGPU)
+					fmt.Fprintf(w, "%.3f %.2f %.2f %.4f %d\n", t.at+offset, t.work, t.preGPU+t.postGPU, t.at, t.dropped)
 				}
 			}
 			if w.Flush() != nil {

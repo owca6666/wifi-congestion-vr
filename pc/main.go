@@ -26,7 +26,7 @@ import (
 
 const (
 	appName = "Wi-Fi Congestion for PC"
-	version = "1.8.1"
+	version = "1.9.0"
 	port    = 47814
 	keep    = 100 // finished sessions to remember
 )
@@ -330,6 +330,9 @@ func brief(s *Session) *Brief {
 	b := &Brief{When: s.When, Secs: s.Secs, BadPct: badPct(s), Per10: per10(s), Bitrate: s.Bitrate, Game: s.Game, Res: s.Res, Note: s.Note, Feel: s.Feel}
 	if len(s.Causes) > 0 {
 		b.Cause = s.Causes[0].Cause
+	}
+	if s.Pace != nil {
+		b.FPS = s.Pace.FPS
 	}
 	return b
 }

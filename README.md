@@ -121,7 +121,7 @@ Closing the window quits the app. It saves what it has recorded so far.
 
 <img src="docs/pc-moments.png" width="760" alt="A table of rough moments. Some were caused by the Wi-Fi link, others by the graphics card at 99%. Notes say when the SteamVR menu was open or the game was loading, and whether the game kept up">
 
-**The game's frame times** shows how long the game worked on each frame, and how long it had. For each pause, it says whether the game kept up or was slow, and whether the processor or the graphics card took the time. If the game kept up, the pause came after it, most likely on the Wi-Fi link. It never makes a result worse. It needs the app to be open while you play.
+**The game's frame times** shows how long the game worked on each frame, and how long it had. For each pause, it says whether the game kept up or was slow, and whether the processor or the graphics card took the time. If the game kept up, the pause came after it, most likely on the Wi-Fi link. It also gives the average FPS and the 1% low, which is the FPS over the slowest 1% of frames. These are the game's own: its first 30 seconds, loading, menus and pauses in the stream aren't counted. None of this makes a result worse. It needs the app to be open while you play.
 
 <img src="docs/pc-frames.png" width="760" alt="A chart of the game's frame times at 90 Hz. The game kept up at 6 of 7 pauses, and had 3 slow moments of its own">
 

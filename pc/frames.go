@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"time"
 )
@@ -17,7 +18,8 @@ import (
 // isn't touched. It never starts SteamVR, and leaves when SteamVR closes.
 //
 // SteamVR also marks frames as dropped, but over Wi-Fi those marks follow the stream, not the game: in
-// our tests they came with every pause, even while the game kept up. So they aren't used.
+// our tests they came with every pause, even while the game kept up. So they only show which missing
+// frames to leave out of the game's own frame rate.
 
 const framesHelper = "--steamvr-frames" // the second copy, which reads frame times until its input closes
 
@@ -27,6 +29,9 @@ const (
 	loadSecs  = 1    // a game that draws nothing for this long is loading
 	slowTimes = 1.5  // a frame this many times too long surely missed its turn
 	pacePts   = 240  // points on the chart
+	longMs    = 13   // times between frames that are kept one by one. The rest only need adding up
+	fpsFrames = 3000 // frames needed before giving a frame rate, so that 1% of them is enough to go by
+	warmUp    = 30   // seconds in which a game that has just started is never quick
 )
 
 // slot is a tenth of a second of frames.
@@ -35,6 +40,9 @@ type slot struct {
 	n, game        int   // frames, and those the game drew
 	cpu, gpu       float64
 	cpuAll, gpuAll float64
+	gaps           int     // frames drawn soon after another
+	span           float64 // milliseconds between those, added up
+	long           []float32
 }
 
 // Work is how the game did around a pause or a rough patch.
@@ -53,6 +61,14 @@ type Pace struct {
 	Kept  int          `json:"kept"` // pauses while the game kept up
 	Late  int          `json:"late"` // pauses while it was slow
 	Own   []OwnSlow    `json:"own,omitempty"`
+	FPS   *FPS         `json:"fps,omitempty"`
+}
+
+// FPS is how many frames the game drew each second, on average and over its slowest 1% of frames.
+type FPS struct {
+	Avg    float64 `json:"avg"`
+	Low    float64 `json:"low"`
+	Frames int     `json:"frames"`
 }
 
 // OwnSlow is a moment when the game was slow and the stream had no pause.
@@ -61,7 +77,12 @@ type OwnSlow struct {
 	Work
 }
 
-type Frames struct{ slots []slot }
+type Frames struct {
+	slots []slot
+	drew  float64    // when the game last drew, on SteamVR's clock
+	marks int        // frames for which a gap may still be the stream's
+	works [4]float64 // how long the game worked on the last few
+}
 
 // add takes one frame: when it was, and how long the processor and the graphics card worked on it.
 // Both are 0 if the game didn't draw it.
@@ -84,6 +105,58 @@ func (f *Frames) add(when, cpu, gpu float64) {
 	s.game++
 	s.cpu, s.gpu = math.Max(s.cpu, cpu), math.Max(s.gpu, gpu)
 	s.cpuAll, s.gpuAll = s.cpuAll+cpu, s.gpuAll+gpu
+}
+
+// gap notes how long after the last frame the game drew this one. SteamVR's clock gives that exactly.
+// When the stream pauses, SteamVR marks a frame as dropped and leaves a gap just after it. That one is
+// only added up, so it can't lower the game's slowest 1%, unless the game was slow there too.
+func (f *Frames) gap(at, cpu, gpu float64, dropped bool) {
+	f.marks = max(0, f.marks-1)
+	if dropped {
+		f.marks = 4
+	}
+	copy(f.works[1:], f.works[:3])
+	f.works[0] = math.Max(cpu, gpu)
+	if cpu <= 0 || len(f.slots) == 0 {
+		return
+	}
+	ms := (at - f.drew) * 1000
+	f.drew = at
+	if ms < 0 || ms >= loadSecs*1000 {
+		return // the first frame, or a load
+	}
+	s := &f.slots[len(f.slots)-1]
+	s.gaps++
+	s.span += ms
+	if ms > longMs && (f.marks == 0 || slices.Max(f.works[:]) > ms/slowTimes) {
+		s.long = append(s.long, float32(ms))
+	}
+}
+
+// fps gives the frame rate over some tenths of a second, or nil if there's too little to go by.
+func fps(all []slot) *FPS {
+	n, span, long := 0, 0.0, []float32{}
+	for _, x := range all {
+		n, span, long = n+x.gaps, span+x.span, append(long, x.long...)
+	}
+	if n < fpsFrames || span <= 0 {
+		return nil
+	}
+	slices.Sort(long)
+	rest := span // the ordinary frames
+	for _, ms := range long {
+		rest -= float64(ms)
+	}
+	k := n / 100
+	took := 0.0
+	for i := 0; i < k; i++ {
+		if j := len(long) - 1 - i; j >= 0 {
+			took += float64(long[j])
+		} else {
+			took += rest / float64(n-len(long))
+		}
+	}
+	return &FPS{Avg: round1(1000 * float64(n) / span), Low: round1(1000 * float64(k) / took), Frames: n}
 }
 
 func (s slot) worst() (float64, string) {
@@ -209,17 +282,26 @@ func (f *Frames) pace(s *Session, old *Pace) {
 		}
 	}
 
+	starting := func(t float64) bool {
+		for _, m := range s.Marks {
+			if m.Kind == "start" && t > m.T-slotSecs && t < m.T+warmUp {
+				return true
+			}
+		}
+		return false
+	}
+	playing := []slot{}
 	slow := math.Inf(-1)
 	for _, x := range all {
 		t := at(x)
+		if x.gaps > 0 && calm(t) && !starting(t) {
+			playing = append(playing, x)
+		}
 		ms, by := x.worst()
 		if ms <= limit || !calm(t) {
 			continue
 		}
-		stuttered := false // or the game had just started, which is never quick
-		for _, m := range s.Marks {
-			stuttered = stuttered || (m.Kind == "start" && t > m.T && t < m.T+30)
-		}
+		stuttered := starting(t)
 		for _, h := range s.Hiccups {
 			stuttered = stuttered || (h.Kind != "encoder" && math.Abs(h.T-t) < 0.5)
 		}
@@ -235,6 +317,7 @@ func (f *Frames) pace(s *Session, old *Pace) {
 		}
 		slow = t
 	}
+	p.FPS = fps(playing)
 
 	sums := make([]slot, int(s.Secs/p.Step)+1)
 	for _, x := range all {
@@ -267,6 +350,14 @@ func (f *Frames) pace(s *Session, old *Pace) {
 			}
 		}
 		p.Own = append(early, p.Own...)
+		// Two parts can't be added up exactly, so give the longer one.
+		before := false
+		for i, pt := range old.Pts {
+			before = before || (pt[0] >= 0 && float64(i+1)*old.Step < began)
+		}
+		if before && old.FPS != nil && (p.FPS == nil || p.FPS.Frames < old.FPS.Frames) {
+			p.FPS = old.FPS
+		}
 	}
 	if last >= 0 || old != nil {
 		s.Pace = p
@@ -297,13 +388,15 @@ func markLoads(s *Session, loads [][2]float64) {
 func (a *App) readFrames(r io.Reader) (n int) {
 	in := bufio.NewScanner(r)
 	for in.Scan() {
-		var t, cpu, gpu float64
-		if k, _ := fmt.Sscan(in.Text(), &t, &cpu, &gpu); k != 3 {
+		var t, cpu, gpu, at float64
+		var dropped int
+		if k, _ := fmt.Sscan(in.Text(), &t, &cpu, &gpu, &at, &dropped); k != 5 {
 			continue
 		}
 		n++
 		a.mu.Lock()
 		a.frames.add(t, cpu, gpu)
+		a.frames.gap(at, cpu, gpu, dropped > 0)
 		a.mu.Unlock()
 	}
 	return n

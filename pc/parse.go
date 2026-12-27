@@ -85,6 +85,7 @@ type Brief struct {
 	Secs    float64   `json:"secs"`
 	BadPct  float64   `json:"badPct"`
 	Per10   float64   `json:"per10"`
+	FPS     *FPS      `json:"fps,omitempty"`
 	Bitrate float64   `json:"bitrate"`
 	Cause   string    `json:"cause"`
 	Game    string    `json:"game,omitempty"`
