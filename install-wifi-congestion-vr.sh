@@ -175,7 +175,7 @@ if you press Update now.
 import argparse, bisect, glob, ipaddress, json, os, re, shutil, signal, socket, statistics, subprocess, sys, tempfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.17"
+VERSION = "1.17.1"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
@@ -2809,7 +2809,7 @@ function drawWindow(){
 }
 function show(t){wtab=t;notice="";$("app").scrollTop=0;dirty=true;if(t==="rec")pollRec.now()}
 /* The scene for VR isn't drawn here, so the window costs next to nothing while you stream. */
-function windowLoop(){if(!xr&&dirty){dirty=false;drawWindow()}setTimeout(windowLoop,100)}
+function windowLoop(){if(!$("body"))return;if(!xr&&dirty){dirty=false;drawWindow()}setTimeout(windowLoop,100)}
 if(!flat3d){
   $("app").hidden=false;$("bar").remove();msg.remove();cv.style.display="none"; // the Room map page takes the buttons and the message
   $("tabs").append(...TABS.map(([k,t])=>el("button",{"data-tab":k},t)));
