@@ -5,6 +5,13 @@ Run from the repo root: PATH=$PWD/test/bin:$PATH python3 test/test_window.py
 import os,subprocess,sys,tempfile,time
 from playwright.sync_api import sync_playwright
 MOCK=open("test/test_page.py",encoding="utf-8").read().split('MOCK="""')[1].split('"""')[0]     # the simulated headset
+STEADY="""(()=>{const A=(ssid,freq,centre,dbm,util,n,inuse)=>({ssid,bssid:"02:1"+n+":22:33:44:5"+n,freq,centre,width:80,dbm,util,stations:1,inuse:!!inuse,channel:(freq-(freq<5950?5000:5950))/5});
+  let id=0;const scan=(...aps)=>{link=null;demo=false;S={...S,scans:++id,aps,pc:{iface:"p",freq:5975,width:80,centre:5985,channel:5,connected:1}};heard();return [advise(BANDS[0]).move,pcOptions().move]};
+  const me=A("Home",5180,5210,-45,.2,1,1),weak=[A("Near",5200,5210,-86,.05,2),A("Six",5975,5985,-86,.05,3)],loud=[A("Loud",5200,5210,-50,.6,4),A("Loud6",5975,5985,-50,.6,5)],o={};
+  o.clear=scan(me,...weak);o.early=[earlyNote()];for(let i=0;i<8;i++)scan(me,...weak);o.early.push(earlyNote());o.odd=scan(me,...weak,...loud);
+  for(let i=0;i<9;i++)o.lasting=scan(me,...weak,...loud);
+  const six=A("Home",5975,5985,-40,.5,6);for(let i=0;i<10;i++)scan(me,six);scan(me,{...six,freq:6055,centre:6065,channel:21});o.moved=pcOptions().cur.l;
+  scan(A("Elsewhere",5180,5210,-45,.2,9,1));o.place=heard().length;return o})()"""
 def ck(name,ok,info=""):print("ok  " if ok else "FAIL",name,info)
 srv=subprocess.Popen([sys.executable,"src/server.py","--no-browser"],env=dict(os.environ,HOME=tempfile.mkdtemp()));time.sleep(1)
 try:
@@ -32,6 +39,11 @@ try:
       go(a,t);s=a.evaluate("[$('app').scrollWidth,$('app').clientWidth]")
       if s[0]>s[1]:ck("fits the window",False,[w,t,s])
   a.evaluate("S.aps=[];S.error='No Wi-Fi adapter was found.';link=null;rebuild()");ck("says when it can't scan","Can't scan for Wi-Fi" in go(a,"net") and "No Wi-Fi adapter" in a.inner_text("#body"))
+  # channel advice: steady from scan to scan
+  c=pg(1440,950);c.goto("file://"+os.path.abspath("src/index.html"));c.wait_for_timeout(1500);r=c.evaluate(STEADY)
+  ck("says when it's an early reading",r["early"]==["This is an early reading, from 1 scan. It settles after 4.",""],r["early"])
+  ck("one odd scan doesn't change the advice",r["odd"]==[False,False],r["odd"]);ck("a lasting change does",r["lasting"]==[True,True],r["lasting"])
+  ck("a clear channel is left alone",r["clear"]==[False,False],r["clear"]);ck("your router's old channel doesn't count against you",r["moved"]==0,r["moved"]);ck("a new place starts again",r["place"]==1,r["place"])
   # the real server, and the room map in VR
   v=pg(1440,950,True);lag=[];v.on("request",lambda q:lag.append(1) if q.url.endswith("/api/lag") else 0);v.goto("http://localhost:47813/");v.wait_for_timeout(5000)
   ck("live networks",v.locator("tr[data-ap]").count()==v.evaluate("S.aps.length")>0)

@@ -8,7 +8,7 @@ if you press Update now.
 import argparse, bisect, glob, ipaddress, json, os, re, shutil, signal, socket, statistics, subprocess, sys, tempfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.17.1"
+VERSION = "1.17.2"
 PORT = 47813
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
@@ -1027,6 +1027,7 @@ class Scanner:
         self.wake = threading.Event()
         self.state = {"aps": [], "survey": {}, "error": None, "iface": None, "pc": None}
         self.last_scan = self.last_try = 0.0
+        self.scans = 0      # finished scans, so the page can tell a new one from the same one again
         self.last_client = 0.0
         self.paused = self.scanning = self.want = False
         self.totals = {}
@@ -1079,6 +1080,7 @@ class Scanner:
         with self.lock:
             self.state = {"aps": aps, "survey": survey, "error": None, "iface": dev, "pc": pc}
             self.last_scan = time.monotonic()
+            self.scans += 1
 
     def pc_link(self):
         code, out, _ = run(["iw", "dev"])
@@ -1203,7 +1205,7 @@ class Scanner:
 
     def snapshot(self):
         with self.lock:
-            s = dict(self.state)
+            s = dict(self.state, scans=self.scans)
         s.update(paused=self.paused, scanning=self.scanning, streaming=self.streaming, version=VERSION, autorec=self.auto,
                  age=round(time.monotonic() - self.last_scan) if self.last_scan else None)
         if self.updates:

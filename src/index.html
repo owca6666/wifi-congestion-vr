@@ -129,7 +129,7 @@ function demoState(){
   return {aps:[A("Lantern House",5180,80,5210,-47,.38,9,1),A("Flat 12",5200,80,5210,-66,.31,4),A("BeechRoad-5G",5220,40,5230,-73,null,null),
     A("Number 9",5500,160,5570,-70,.12,3),A("Attic Router",5745,80,5775,-79,.06,1),A("Lantern House",2437,20,2437,-44,.52,6),
     A("Flat 12",2437,20,2437,-61,.47,5),A("BeechRoad",2412,20,2412,-58,.63,11),A("Printer-Setup",2437,20,2437,-69,null,null),A("Corner Cafe",2462,20,2462,-74,.41,8),
-    A("Number 9",2422,40,2432,-77,.35,3),A("",2412,20,2412,-82,null,null),A("Number 9",6135,160,6185,-71,.03,1),A("Lantern House",5975,80,5985,-55,.05,2)],
+    A("Number 9",2422,40,2432,-77,.35,3),A("",2412,20,2412,-82,null,null),A("Number 9",6135,160,6185,-62,.24,1),A("Lantern House",5975,80,5985,-55,.05,2)],
     survey:{"5180":.44},pc:{iface:"wlanap",freq:6135,width:160,centre:6185,channel:37,connected:1},error:null,paused:false,scanning:false,age:4};
 }
 const bandNets=b=>S.aps.filter(a=>bandOf(a.freq)===b);
@@ -139,10 +139,30 @@ function sameRouter(a,m){ // one router often uses neighbouring addresses for ea
   if(a.bssid===m.bssid||(a.ssid&&a.ssid===m.ssid))return true;
   return !demo&&a.bssid.slice(3,14)===m.bssid.slice(3,14);
 }
+/* One scan can miss a weak network, and readings wobble, so channels are judged over the last ten scans together.
+   Your own router counts only where it is now, or its old channel would look busy after you change it. */
+const KEEP=10,SETTLED=4;let past=[],heardAt=null;
+function heard(){
+  if(S.scans==null||!S.aps.length)return [S.aps];
+  if(!past.length||past[past.length-1].id!==S.scans){
+    const here=new Set(S.aps.map(a=>a.bssid));
+    past=past.filter(p=>p.aps.some(a=>here.has(a.bssid))).concat({id:S.scans,aps:S.aps}).slice(-KEEP); // somewhere else: start again
+  }
+  const m=mine(),key=S.scans+(m?m.bssid:"");
+  if(!heardAt||heardAt.key!==key||heardAt.now!==S.aps){
+    const own=S.aps.filter(a=>sameRouter(a,m));
+    heardAt={key,now:S.aps,list:past.map((p,i)=>i===past.length-1?S.aps:p.aps.filter(a=>!sameRouter(a,m)).concat(own))};
+  }
+  return heardAt.list;
+}
+const earlyNote=()=>{const n=heard().length;return S.scans==null||n>=SETTLED?"":"This is an early reading, from "+n+(n===1?" scan":" scans")+". It settles after "+SETTLED+"."};
+/* Is another channel worth the trouble? Not if this one is clear, or the other is only a little quieter. */
+const worthIt=(cur,best)=>cur.l>=.2&&cur.l-best.l>=.15;
 /* Estimated competition on a 20 MHz slice, 0..1. Strong and busy networks count for more. */
-function load(b,f,skipMine){
+function load(b,f,skipMine){const H=heard();let t=0;for(const aps of H)t+=loadOf(aps,b,f,skipMine);return t/H.length}
+function loadOf(aps,b,f,skipMine){
   const m=skipMine?mine():null;let sum=0;
-  for(const a of S.aps){
+  for(const a of aps){
     if(bandOf(a.freq)!==b||(m&&sameRouter(a,m)))continue;
     const over=Math.min(f+10,a.centre+a.width/2)-Math.max(f-10,a.centre-a.width/2);
     if(over<=0)continue;
@@ -165,9 +185,9 @@ function advise(b){
   const l=cur?cur.l:nets.length?Math.max(...nets.map(a=>load(b,a.freq,false))):0;
   let text;
   if(!nets.length)text="No networks heard here";
-  else if(cur&&cur.l-best.l<.1)text="You're already in a good spot";
+  else if(cur&&!worthIt(cur,best))text=cur.l>=.45?"The other channels are no better":"You're already in a good spot";
   else text=(own?"Better: ":"Quietest: ")+blockName(best.k);
-  return {l,text,n:nets.length,own,best,cur,move:!!cur&&cur.l-best.l>=.1};
+  return {l,text,n:nets.length,own,best,cur,move:!!cur&&worthIt(cur,best)};
 }
 /* the Frame's own radio link to the PC adapter, checked against everything heard nearby */
 function pcLink(){
@@ -190,8 +210,9 @@ function pcOptions(){
     let t=0,n=0;for(let f=lo+10;f<lo+w;f+=20){t+=load(b,f,false);n++}
     list.push({ch,l:t/n,now:p.freq>=lo&&p.freq<lo+w});
   }
-  const cur=list.find(x=>x.now),best=list.reduce((x,y)=>y.l<x.l-1e-6?y:x),move=!!cur&&cur.l-best.l>=.1;
-  return {w,cur,best:move||!cur?best:cur,move,list:list.length>6?[...list].sort((x,y)=>y.now-x.now||x.l-y.l).slice(0,6):list};
+  const cur=list.find(x=>x.now),best=list.reduce((x,y)=>y.l<x.l-1e-6?y:x),move=!!cur&&worthIt(cur,best);
+  const title=move?"Channel "+best.ch+" looks quieter than "+p.channel:cur&&cur.l>=.45?"Channel "+p.channel+" is busy, but the others are no better":"Channel "+p.channel+" is already a good choice";
+  return {w,cur,title,best:move||!cur?best:cur,move,list:list.length>6?[...list].sort((x,y)=>y.now-x.now||x.l-y.l).slice(0,6):list};
 }
 const airtime=a=>{ // measured, if the router or the radio reports it
   if(a.util!=null)return {v:a.util,by:"reported by the router"};
@@ -237,12 +258,12 @@ function setup(){ // {bad: what to fix, most important first, rows: [name, readi
   else{const weak=d<-70;rows.push([name,d+" dBm, "+(weak?"weak":"good"),!weak]);
     if(weak)bad.push(on?{t:"The PC adapter's signal is weak",how:"Put the adapter in the open, where it can see the headset, or play closer to it."}
       :{t:"Your home Wi-Fi signal is weak here",how:"Move closer to your router, or use the Room map to find a better spot."})}
-  const heard=!S.error&&S.age!=null;
-  if(pc.off||!heard){rows.push(["PC channel",pc.off?"Can't tell, the PC link is off":"The Wi-Fi scan didn't work",null]);sure=false}
+  const scanned=!S.error&&S.age!=null;
+  if(pc.off||!scanned){rows.push(["PC channel",pc.off?"Can't tell, the PC link is off":"The Wi-Fi scan didn't work",null]);sure=false}
   else{const l=o&&o.cur?o.cur.l:pc.l,better=!!(o&&o.move),move=better&&l>=.45; // a clear channel is fine to play on, even if another is clearer still
     rows.push(["PC channel",pc.p.channel+", "+verdict(l).toLowerCase()+(better?". "+o.best.ch+" looks quieter":l>=.45&&o?", but the others are no better":""),!move]);
     if(move)bad.push({t:"The PC link is on a busy channel",how:(pc.hits.length?"Shared with "+nameOf(pc.hits[0])+(pc.hits.length>1?" and "+(pc.hits.length-1)+" more":"")+". ":"")+"Channel "+o.best.ch+" looks quieter. Press PC channel for the steps."})}
-  return {bad,rows,sure,off:pc.off,old:!pc.off&&heard&&S.age>120?Math.round(S.age/60):0};
+  return {bad,rows,sure,off:pc.off,old:!pc.off&&scanned&&S.age>120?Math.round(S.age/60):0};
 }
 
 /* ---------- networking ---------- */
@@ -258,8 +279,8 @@ async function pollState(){
     S=await call("api/state");misses=0;
     if(S.age!=null||S.error)loaded=true;
     if(S.version)document.title="Wi-Fi Congestion VR "+S.version;
-    const key=JSON.stringify([S.aps,S.error,S.paused,S.scanning,S.streaming,S.update,S.recording,S.autorec]);
-    if(key!==stateKey){stateKey=key;rebuild()}
+    const key=JSON.stringify([S.scans,S.aps,S.error,S.paused,S.scanning,S.streaming,S.update,S.recording,S.autorec]);
+    if(key!==stateKey){stateKey=key;heard();rebuild()}
   }catch(e){
     if(!loaded&&!misses&&location.protocol==="file:")useDemo();
     else if(++misses>2){loaded=true;S={...S,error:"The scanner stopped. Close this window and open the app again."};rebuild()}
@@ -800,7 +821,7 @@ function buildDesk(){
     if(!o)wrap(!S.pc||!S.pc.freq?"The PC link is off. Start streaming from your PC, then press Scan now to compare channels."
       :PCNOT6,48,150,34,1090,dim);
     else{
-      text(o.move?"Channel "+o.best.ch+" looks quieter than "+S.pc.channel:"Channel "+S.pc.channel+" is already a good choice",48,136,34,o.move?"#5ef0c0":dim,600,1100);
+      text(o.title,48,136,34,o.move?"#5ef0c0":dim,600,1100);
       o.list.forEach((x,i)=>{const y=204+i*52;
         text(String(x.ch),48,y,34,"#ffffff",600);dx.fillStyle="#22364e";dx.fillRect(120,y-25,220,28);dx.fillStyle=css(ramp(x.l));dx.fillRect(120,y-25,Math.max(8,220*x.l),28);
         text(verdict(x.l)+(x.now?", now":o.move&&x===o.best?", best":""),358,y,30,x.now||(o.move&&x===o.best)?"#ffffff":dim,x.now||(o.move&&x===o.best)?600:400,215)});
@@ -1066,7 +1087,7 @@ function bandChart(b){
 function netPage(){
   const f=fixes(),me=mine(),L=[...S.aps].sort((x,y)=>y.dbm-x.dbm);paintNets(L,me);
   const out=[el("h2",{class:f.length?null:"good"},f.length?"What to fix":"Nothing needs fixing"),
-    f.length?tips(f.slice(0,3)):el("p",{class:"dim"},"Your signal is good and your channels are about as quiet as they get here. If something still feels slow, record a stream under Stutters.")];
+    f.length?tips(f.slice(0,3)):el("p",{class:"dim"},"Your signal is good and your channels are about as quiet as they get here. If something still feels slow, record a stream under Stutters."),...(earlyNote()?[el("p",{class:"dim",style:"margin-top:12px"},earlyNote())]:[])];
   const bands=[BANDS[1],BANDS[0],BANDS[2]].map(b=>{const v=advise(b);return el("div",{class:"card"},el("div",{class:"top"},el("b",null,b.name),el("span",{class:"say"},el("i",{class:"dot",style:"background:"+(v.n?css(ramp(v.l)):"#2a3c50")}),v.n?verdict(v.l)+" ("+pct(v.l)+")":"Empty"),el("span",null,v.text)),...(v.n?[bandChart(b)]:[]))});
   const pc=pcLink(),right=el("div",null,el("h3",null,"Your network"),me?el("p",null,el("b",{class:"good"},nameOf(me))):el("p",null,"Not connected to Wi-Fi"));
   if(me)right.append(tableOf(null,about(me).map(([k,v])=>cells([k,k==="Signal"?el("span",{id:"now"}):v]))));
@@ -1095,7 +1116,7 @@ function pcPage(){
     L.append(...(o.move?[el("h3",null,"How to change it"),el("ol",null,...pcSteps(o.best.ch).map(t=>el("li",null,t)))]:[el("p",{class:"dim",style:"margin-top:16px"},PCFINE)]));
   }
   L.append(el("div",{class:"row"},...scanB()));
-  return [el("h2",null,!o?"PC adapter channel":o.move?"Channel "+o.best.ch+" looks quieter than "+S.pc.channel:"Channel "+S.pc.channel+" is already a good choice"),el("p",{class:"dim"},"The headset talks to its PC adapter on a channel of its own. This checks who else is using it."),el("div",{class:"cols",style:"margin-top:26px"},L,checkBox())];
+  return [el("h2",null,!o?"PC adapter channel":o.title),el("p",{class:"dim"},"The headset talks to its PC adapter on a channel of its own. This checks who else is using it."),...(o&&earlyNote()?[el("p",{class:"dim"},earlyNote())]:[]),el("div",{class:"cols",style:"margin-top:26px"},L,checkBox())];
 }
 const recTime=(q,k)=>k*Math.max(q.secs,1);      // from a share of the recording to seconds
 function recChart(q){
@@ -1159,7 +1180,7 @@ function morePage(){return [el("h2",null,"Settings"),el("div",{style:"margin-top
 function drawWindow(){
   const u=S.update||{},noData=S.error&&!S.aps.length,wait=!loaded||(!S.aps.length&&S.scanning),d=link&&link.dbm,needs=wtab==="net"||wtab==="pc";
   const st=notice||statusText();$("status").textContent=st;$("status").className=!notice&&(demo||S.error||u.new)?"bad":"dim";
-  const k=JSON.stringify([wtab,loaded,demo,S.aps,S.pc,S.survey,S.error,S.paused,S.scanning,S.autorec,u,hideNames,wtab==="net"&&fixes(),wtab==="pc"&&chk,wtab==="rec"&&[rec,moment,older],wtab==="map"&&[maps.map(m=>m.when),picked,metric,bV.hidden,bA.hidden]]);
+  const k=JSON.stringify([wtab,loaded,demo,S.scans,S.aps,S.pc,S.survey,S.error,S.paused,S.scanning,S.autorec,u,hideNames,wtab==="net"&&fixes(),wtab==="pc"&&chk,wtab==="rec"&&[rec,moment,older],wtab==="map"&&[maps.map(m=>m.when),picked,metric,bV.hidden,bA.hidden]]);
   if(k!==wkey){wkey=k;
     for(const b of $("tabs").children)b.dataset.tab===wtab?b.setAttribute("aria-current","page"):b.removeAttribute("aria-current");
     const was=document.activeElement,back=$("body").contains(was)&&was.id;

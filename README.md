@@ -53,6 +53,8 @@ Point at any network for its channel, width and signal, plus how busy it is and 
 
 **What to fix**, at the top of the window, lists up to three things to change, most important first, such as moving your router to a quieter channel or switching the headset to 5 GHz.
 
+It judges the last ten scans together, because a single scan can miss a weak network. If your channel is already clear, or another is only a little quieter, it leaves you where you are. If you change channel, give it a few minutes before you judge the new one.
+
 ### Map your room
 
 Open **Room map** and press **Map my room**. You'll see your real room, with a menu in front of you. Walk around, and the floor colours in with your own Wi-Fi signal and latency at each spot. The app marks the best place to play. Stand still for about two seconds per spot for a good latency reading.
